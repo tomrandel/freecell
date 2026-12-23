@@ -1,0 +1,59 @@
+# `portable-windows` — build the single-file portable Windows program.
+#
+# One job: compile `freecell.exe` in release mode with the C runtime linked in statically
+# (`+crt-static`), so the program needs no Visual C++ redistributable and no installer, and
+# upload it as `FreeCell-portable.exe`. The word "portable" in the file name is what switches
+# the program to portable mode at run time: it then keeps its files in a `FreeCell-data`
+# folder beside itself (see `shell::recents::portable_data_dir`).
+#
+# Like `release`, the result is an UNSIGNED build uploaded as a workflow artifact only.
+
+name: portable-windows
+
+on:
+  push:
+    branches:
+      - portable-hebrew
+  workflow_dispatch:
+
+concurrency:
+  group: portable-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: build (Windows portable exe)
+    runs-on: windows-latest
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned toolchain
+        working-directory: app
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
+
+      - name: Build freecell.exe (release, static C runtime)
+        working-directory: app
+        run: cargo build --release -p freecell-app --bin freecell
+
+      - name: Name it FreeCell-portable.exe
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force portable | Out-Null
+          Copy-Item app/target/release/freecell.exe portable/FreeCell-portable.exe
+          Get-Item portable/FreeCell-portable.exe | Format-List Name, Length
+
+      - name: Upload portable program
+        uses: actions/upload-artifact@v4
+        with:
+          name: freecell-windows-portable
+          path: portable/FreeCell-portable.exe
+          if-no-files-found: error

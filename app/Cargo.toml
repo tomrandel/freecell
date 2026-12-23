@@ -13,6 +13,7 @@ members = [
 exclude = [
     "vendor/ztracing",
     "vendor/ztracing_macro",
+    "vendor/gpui_windows",
 ]
 
 [workspace.package]
@@ -107,9 +108,13 @@ opt-level = 3
 # what lets the local import workarounds (open_fixups/open_repair) be removed. TEMPORARY:
 # revert to a released crates.io pin once the fixes ship (projects/ironcalc-upgrade.md).
 # ---------------------------------------------------------------------------------
+#
+# This fork of FreeCell builds against `tomrandel/IronCalc` `fix/missing-cellstyles`: the same
+# `freecell-fixes` commit the lock file pinned (c1acacb) plus one fix — the xlsx importer no
+# longer panics on a `styles.xml` without the optional `<cellStyles>` element.
 [patch.crates-io]
-ironcalc = { git = "https://github.com/scosman/ironcalc", branch = "freecell-fixes" }
-ironcalc_base = { git = "https://github.com/scosman/ironcalc", branch = "freecell-fixes" }
+ironcalc = { git = "https://github.com/tomrandel/IronCalc", rev = "49e68ba2cf726cb16c013e78cd525342f4ce7c7f" }
+ironcalc_base = { git = "https://github.com/tomrandel/IronCalc", rev = "49e68ba2cf726cb16c013e78cd525342f4ce7c7f" }
 
 # ---------------------------------------------------------------------------------
 # GPL ship blocker (zed#55470). gpui pulls `sum_tree` -> `ztracing` -> `zlog` +
@@ -123,3 +128,7 @@ ironcalc_base = { git = "https://github.com/scosman/ironcalc", branch = "freecel
 [patch."https://github.com/zed-industries/zed"]
 ztracing = { path = "vendor/ztracing" }
 ztracing_macro = { path = "vendor/ztracing_macro" }
+# Right-to-left text (Hebrew, Arabic) was drawn backwards on Windows: gpui's DirectWrite glyph
+# callback ignored each run's direction and origin. `vendor/gpui_windows` is zed's crate at the
+# pinned rev with that one function fixed (see vendor/gpui_windows/Cargo.toml).
+gpui_windows = { path = "vendor/gpui_windows" }

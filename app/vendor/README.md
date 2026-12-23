@@ -49,3 +49,20 @@ otherwise removed upstream. On any **gpui/zed rev bump**, re-check that the patc
 still match (name + `0.1.x` version) and that `ztracing`'s public API hasn't grown a surface
 `sum_tree`/gpui now uses; run `cargo tree -i ztracing` and `cargo deny check licenses` after
 bumping. See `projects/pre-distribution-security-audit.md`.
+
+## `vendor/gpui_windows` — right-to-left text fix
+
+Unlike the two stubs above, this is a **copy of zed's own `crates/gpui_windows`** (Apache-2.0)
+at the pinned zed rev, substituted the same way:
+
+```toml
+[patch."https://github.com/zed-industries/zed"]
+gpui_windows = { path = "vendor/gpui_windows" }
+```
+
+One function differs from upstream: `DrawGlyphRun` in `src/direct_write.rs`. Upstream laid
+every glyph of a line out left to right from a running total, ignoring the direction and
+origin DirectWrite reports per run, so Hebrew and Arabic text was drawn backwards. The copy
+places each run from its own baseline origin, right to left when the run's bidi level is odd.
+`Cargo.toml` is upstream's manifest with its `workspace = true` entries written out. Drop
+this copy when zed fixes it upstream or when the pinned rev is bumped (re-copy and re-apply).

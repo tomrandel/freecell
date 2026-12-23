@@ -69,6 +69,10 @@ pub(crate) fn materialize_demo_xlsx() -> std::io::Result<PathBuf> {
 /// per-process** subdir of the temp root — never the fixed shared `<temp>/FreeCell` — so the path
 /// still isn't predictable to a co-tenant.
 fn demo_dir() -> PathBuf {
+    // Portable mode keeps the demo beside the program too (`shell::recents::portable_data_dir`).
+    if let Some(dir) = super::recents::portable_data_dir() {
+        return dir;
+    }
     if let Some(base) = dirs::cache_dir().or_else(dirs::data_dir) {
         return base.join("FreeCell");
     }
