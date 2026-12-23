@@ -205,6 +205,31 @@ pub(crate) fn border_spec_from(border: &Border, theme: &Theme) -> BorderSpec {
     }
 }
 
+/// Plain display: this build of FreeCell is used to read and edit data, not to lay out pages, so
+/// the grid shows every cell without the file's styling — no bold/italic/underline/strikethrough,
+/// font family or size, text or fill colour, borders, explicit alignment or wrap, and no
+/// conditional-formatting overlay. Only the **number format** is kept, because it decides how a
+/// value reads (a date as `22/12/2026`, not `46378`), not how it looks.
+///
+/// This is display only. The engine model keeps every style it loaded and writes it back on save,
+/// so opening a styled workbook here and saving it does not strip its formatting. Column widths,
+/// row heights, hidden rows/columns, frozen panes and merges are geometry, not styling, and are
+/// unaffected.
+pub(crate) const PLAIN_DISPLAY: bool = true;
+
+/// Reduces a resolved style to what [`PLAIN_DISPLAY`] shows: its number format and nothing else.
+/// Applied to every style the cache stores (cell, row band, column band, refresh-on-edit).
+fn displayed(rs: RenderStyle) -> RenderStyle {
+    if PLAIN_DISPLAY {
+        RenderStyle {
+            num_fmt: rs.num_fmt,
+            ..RenderStyle::default()
+        }
+    } else {
+        rs
+    }
+}
+
 /// Derives the engine-free [`RenderStyle`] from an IronCalc `Style` — the subset the grid draws
 /// (`functional_spec.md §3.6`). Font family/size, borders, and number format are **side-table
 /// indices** resolved by the caller (which holds the interning tables); everything IronCalc models
@@ -366,6 +391,7 @@ pub(crate) fn build_sheet_cache(
                 rs.font_family = resolve_family(&mut builder, &style.font.name, &def_name);
                 rs.border = builder
                     .intern_border_spec(border_spec_from(&style.border, doc.workbook_theme()));
+                let rs = displayed(rs);
                 if rs != RenderStyle::default() {
                     for c in col.min..=col.max {
                         let c0 = (c - 1) as u32;
@@ -398,6 +424,7 @@ pub(crate) fn build_sheet_cache(
                 rs.font_family = resolve_family(&mut builder, &style.font.name, &def_name);
                 rs.border = builder
                     .intern_border_spec(border_spec_from(&style.border, doc.workbook_theme()));
+                let rs = displayed(rs);
                 if rs != RenderStyle::default() {
                     builder.push_row_style(r0, rs);
                     band_rows.insert(r0);
@@ -470,6 +497,7 @@ pub(crate) fn build_sheet_cache(
                 // ignores) is not in `band_rows`, so it can't shadow a non-default col band here.
                 // Not reachable via the edit APIs today; revisit when border/number-format
                 // styling lands (it interacts with the full-row-band mirror rebuild then).
+                let rs = displayed(rs);
                 let on_band = band_rows.contains(&row0) || band_cols.contains(&col0);
                 if rs != RenderStyle::default() || on_band {
                     builder.push_cell_style(row0, col0, rs);
@@ -519,6 +547,7 @@ pub(crate) fn refresh_cell(
             };
             rs.border =
                 cache.intern_border_spec(border_spec_from(&style.border, doc.workbook_theme()));
+            let rs = displayed(rs);
             if rs != RenderStyle::default() {
                 cache.set_cell_style(cell.row, cell.col, rs);
             } else if cache.is_on_band(cell.row, cell.col) {

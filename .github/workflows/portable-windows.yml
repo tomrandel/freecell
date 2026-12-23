@@ -14,6 +14,9 @@ on:
   push:
     branches:
       - portable-hebrew
+      # `plain-display` = `portable-hebrew` plus the plain grid (no cell styling, no styling
+      # controls) — the build for the POS computers.
+      - plain-display
   workflow_dispatch:
 
 concurrency:

@@ -1964,6 +1964,11 @@ impl WorkbookDocument {
 /// [`parse_color`](crate::cache::parse_color) + black-filter so it agrees with the resident
 /// style cache the grid also reads.
 fn resolve_text_color(model: &Model, sheet: u32, row: i32, col: i32, style: &Style) -> Option<Rgb> {
+    // Plain display: every cell's text is drawn in the grid's default colour — neither the
+    // file's font colour nor a number-format colour such as `[Red]` (see `cache::PLAIN_DISPLAY`).
+    if crate::cache::PLAIN_DISPLAY {
+        return None;
+    }
     // 1. An explicit non-black font colour always wins (a pure-black colour is
     //    indistinguishable from IronCalc's default, so it falls through — matching the cache).
     if let Some(rgb) = crate::cache::resolve_rgb(&style.font.color, &model.workbook.theme)
