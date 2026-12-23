@@ -109,12 +109,16 @@ opt-level = 3
 # revert to a released crates.io pin once the fixes ship (projects/ironcalc-upgrade.md).
 # ---------------------------------------------------------------------------------
 #
-# This fork of FreeCell builds against `tomrandel/IronCalc` `fix/missing-cellstyles`: the same
-# `freecell-fixes` commit the lock file pinned (c1acacb) plus one fix — the xlsx importer no
-# longer panics on a `styles.xml` without the optional `<cellStyles>` element.
+# This fork of FreeCell builds against `tomrandel/IronCalc` `freecell-fixes-tomrandel`: the same
+# `freecell-fixes` commit the lock file pinned (c1acacb) plus two fixes, each also on its own
+# `fix/` branch there:
+#   - `fix/missing-cellstyles`: the xlsx importer no longer panics on a `styles.xml` without
+#     the optional `<cellStyles>` element;
+#   - `fix/inline-string-lookup`: inline strings are found through a text -> index map instead
+#     of a scan of the whole shared-strings table per cell (opening was quadratic).
 [patch.crates-io]
-ironcalc = { git = "https://github.com/tomrandel/IronCalc", rev = "49e68ba2cf726cb16c013e78cd525342f4ce7c7f" }
-ironcalc_base = { git = "https://github.com/tomrandel/IronCalc", rev = "49e68ba2cf726cb16c013e78cd525342f4ce7c7f" }
+ironcalc = { git = "https://github.com/tomrandel/IronCalc", rev = "dc2085d25e4729b5e6ca0537bc9e5834642fbe9a" }
+ironcalc_base = { git = "https://github.com/tomrandel/IronCalc", rev = "dc2085d25e4729b5e6ca0537bc9e5834642fbe9a" }
 
 # ---------------------------------------------------------------------------------
 # GPL ship blocker (zed#55470). gpui pulls `sum_tree` -> `ztracing` -> `zlog` +
