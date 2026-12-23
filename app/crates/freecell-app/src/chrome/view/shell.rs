@@ -13,6 +13,11 @@ use super::*;
 
 use freecell_engine::EditRejectedReason;
 
+/// The styling popovers (fill, text colour, font, size, borders, conditional formatting) have no
+/// control that opens them in this build: the action row carries no styling controls. A constant,
+/// so the compiler leaves them out of the program; this crate's own tests still open them.
+const STYLING_POPOVERS: bool = cfg!(test);
+
 impl ChromeView {
     /// Installs the grid as the chrome's body (the Phase-11 window calls this once), so the
     /// chrome renders action-row → data-row → grid (flex-fill) → tab-bar in one stack.
@@ -330,25 +335,8 @@ impl ChromeView {
                         this.toggle_thousands_separator(window, cx);
                     })),
             )
-            .child(action_divider())
-            // Insert-chart menu — the action-bar chart-type glyph menu (`ui_design.md §3.1`, P17).
-            .child(
-                self.anchored_trigger(
-                    Anchor::Chart,
-                    Button::new("insert-chart")
-                        .icon(Icon::empty().path("icons/chart-column.svg"))
-                        .label("▾")
-                        .tooltip("Insert chart")
-                        .ghost()
-                        .small()
-                        .disabled(disabled)
-                        .selected(self.chart_menu_open)
-                        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                            this.toggle_chart_menu(cx);
-                        })),
-                    cx,
-                ),
-            )
+            // No insert-chart button: charts are not supported in this build
+            // (`crate::chart::CHARTS_SHOWN`).
             .child(action_divider())
             // Find & Replace trigger (`ui_design.md §2`): toggles the find bar; `selected` (accent)
             // while it is open, so it reads as a toggle. `icons/search.svg` resolves from the
@@ -404,13 +392,13 @@ impl ChromeView {
         // dropdown/popover below — the new-chart menu in particular (post-v1 Batch 3, item 10) —
         // floats ABOVE the docked panel instead of dropping behind it. The panel is a persistent
         // docked surface; the transient popovers layer on top of it.
-        if self.chart_panel.is_some() {
+        if crate::chart::CHARTS_SHOWN && self.chart_panel.is_some() {
             overlays.push(self.render_chart_panel(cx));
         }
         // The CF sidebar shares the right dock and is mutually exclusive with the chart panel, so at
         // most one of these ever renders; like the chart panel it is a persistent docked surface, so
         // it is pushed early to stay below the transient action-bar popovers.
-        if self.cond_fmt.is_some() {
+        if STYLING_POPOVERS && self.cond_fmt.is_some() {
             overlays.push(self.render_cond_fmt_sidebar(cx));
         }
 
@@ -427,25 +415,25 @@ impl ChromeView {
                 overlays.push(self.render_sig_hint_popover(template));
             }
         }
-        if self.fill_open {
+        if STYLING_POPOVERS && self.fill_open {
             overlays.push(self.render_fill_popover(cx));
         }
-        if self.text_color_open {
+        if STYLING_POPOVERS && self.text_color_open {
             overlays.push(self.render_text_color_popover(cx));
         }
         if self.num_fmt_open {
             overlays.push(self.render_num_fmt_popover(cx));
         }
-        if self.chart_menu_open {
+        if crate::chart::CHARTS_SHOWN && self.chart_menu_open {
             overlays.push(self.render_chart_menu(cx));
         }
-        if self.font_family_open {
+        if STYLING_POPOVERS && self.font_family_open {
             overlays.push(self.render_font_family_popover(cx));
         }
-        if self.font_size_open {
+        if STYLING_POPOVERS && self.font_size_open {
             overlays.push(self.render_font_size_popover(cx));
         }
-        if self.borders_open {
+        if STYLING_POPOVERS && self.borders_open {
             overlays.push(self.render_borders_popover(cx));
         }
         if let Some(id) = self.context_menu {

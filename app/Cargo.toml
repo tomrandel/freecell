@@ -65,7 +65,10 @@ tempfile = "3"
 # OOXML chart file layer (charts project, `freecell-engine::chart`): the same `zip` + `roxmltree`
 # second-pass an `.xlsx` (an OPC zip of XML parts) needs to walk the worksheet→drawing→chart
 # chain on load and re-inject chart parts on save. Both are already resolved in `Cargo.lock`.
-zip = "0.6"
+# `zip` with deflate only (and `time`, so written entries keep their timestamp): its default
+# features also build bzip2, zstd and AES, which no `.xlsx` uses. IronCalc's own `zip` dependency
+# is trimmed the same way in the fork, or Cargo's feature unification would bring them back.
+zip = { version = "0.6", default-features = false, features = ["deflate", "time"] }
 roxmltree = "0.19"
 # Worker seam (Phase 4, components/engine_worker.md §Threading & channels):
 # `arc-swap` = the lock-free `Publication` snapshot slot (publish-then-bump);
@@ -110,15 +113,18 @@ opt-level = 3
 # ---------------------------------------------------------------------------------
 #
 # This fork of FreeCell builds against `tomrandel/IronCalc` `freecell-fixes-tomrandel`: the same
-# `freecell-fixes` commit the lock file pinned (c1acacb) plus two fixes, each also on its own
-# `fix/` branch there:
+# `freecell-fixes` commit the lock file pinned (c1acacb) plus these changes, each also on its own
+# branch there:
 #   - `fix/missing-cellstyles`: the xlsx importer no longer panics on a `styles.xml` without
 #     the optional `<cellStyles>` element;
 #   - `fix/inline-string-lookup`: inline strings are found through a text -> index map instead
-#     of a scan of the whole shared-strings table per cell (opening was quadratic).
+#     of a scan of the whole shared-strings table per cell (opening was quadratic);
+#   - `perf/chunked-sheet-parse`: a sheet's rows are parsed a run at a time instead of from one
+#     DOM of the whole worksheet part (which took several hundred MB on a 43 MB sheet);
+#   - `chore/zip-deflate-only`: `zip` without bzip2, zstd and AES.
 [patch.crates-io]
-ironcalc = { git = "https://github.com/tomrandel/IronCalc", rev = "dc2085d25e4729b5e6ca0537bc9e5834642fbe9a" }
-ironcalc_base = { git = "https://github.com/tomrandel/IronCalc", rev = "dc2085d25e4729b5e6ca0537bc9e5834642fbe9a" }
+ironcalc = { git = "https://github.com/tomrandel/IronCalc", rev = "a4aa6d5dbddcb55aec8d633a19eaed51f43cf6b1" }
+ironcalc_base = { git = "https://github.com/tomrandel/IronCalc", rev = "a4aa6d5dbddcb55aec8d633a19eaed51f43cf6b1" }
 
 # ---------------------------------------------------------------------------------
 # GPL ship blocker (zed#55470). gpui pulls `sum_tree` -> `ztracing` -> `zlog` +
