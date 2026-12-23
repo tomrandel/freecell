@@ -22,6 +22,8 @@ ironcalc_base.workspace = true
 # backs the typed `LoadError`/`SaveError`; `tempfile` provides the atomic temp-file+rename
 # save.
 ironcalc.workspace = true
+# Only for its `filter-by-regex` feature, which reaches IronCalc's copy (see the workspace manifest).
+chrono-tz.workspace = true
 thiserror.workspace = true
 tempfile.workspace = true
 # Phase 4 (eval worker seam, components/engine_worker.md): `arc-swap` holds the published

@@ -76,6 +76,12 @@ tempfile = "3"
 # features also build bzip2, zstd and AES, which no `.xlsx` uses. IronCalc's own `zip` dependency
 # is trimmed the same way in the fork, or Cargo's feature unification would bring them back.
 zip = { version = "0.6", default-features = false, features = ["deflate", "time"] }
+# Not used by FreeCell's own code: named here only to switch on `filter-by-regex` for IronCalc's
+# copy (Cargo unifies features). With it, a build that sets `CHRONO_TZ_TIMEZONE_FILTER` embeds
+# only the matching timezones instead of the whole IANA table (1.2 MB of the program). The engine
+# is always opened with `DEFAULT_TIMEZONE` ("UTC"), so the portable build keeps UTC and a few
+# more (`portable-windows.yml`); a build without the variable has every timezone, as before.
+chrono-tz = { version = "0.10", features = ["filter-by-regex"] }
 roxmltree = "0.19"
 # Worker seam (Phase 4, components/engine_worker.md §Threading & channels):
 # `arc-swap` = the lock-free `Publication` snapshot slot (publish-then-bump);
@@ -110,6 +116,54 @@ opt-level = 3
 
 [profile.dev.package.gpui_platform]
 opt-level = 3
+
+# ---------------------------------------------------------------------------------
+# Release profile: the portable program file, as one small and fast file.
+# - `lto` with one codegen unit per crate lets the compiler inline across crates and leave out
+#   code nothing reaches, instead of handing the linker one object per crate fragment.
+# - Crates whose code runs a handful of times, not per frame or per cell, are built for size:
+#   the widget library (it lays out a toolbar), SVG icon rasterising, image decoders, the
+#   markdown/HTML renderers gpui-component links for its text views, accessibility, regex
+#   compilation. What is hot stays at `opt-level = 3`: gpui (layout, paint, text), the grid in
+#   freecell-app, and everything that reads or writes a workbook (ironcalc, ironcalc_base,
+#   roxmltree, the deflate code), and the allocator.
+# - `panic` stays `unwind`: the worker's crash guards are `catch_unwind`s.
+# ---------------------------------------------------------------------------------
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[profile.release.package.gpui-component]
+opt-level = "s"
+[profile.release.package.usvg]
+opt-level = "s"
+[profile.release.package.resvg]
+opt-level = "s"
+[profile.release.package.tiny-skia]
+opt-level = "s"
+[profile.release.package.image]
+opt-level = "s"
+[profile.release.package.exr]
+opt-level = "s"
+[profile.release.package.image-webp]
+opt-level = "s"
+[profile.release.package.tiff]
+opt-level = "s"
+[profile.release.package.markdown]
+opt-level = "s"
+[profile.release.package.markup5ever]
+opt-level = "s"
+[profile.release.package.html5ever]
+opt-level = "s"
+[profile.release.package.rustybuzz]
+opt-level = "s"
+[profile.release.package.regex-syntax]
+opt-level = "s"
+[profile.release.package.accesskit_windows]
+opt-level = "s"
+[profile.release.package.tree-sitter]
+opt-level = "s"
 
 # ---------------------------------------------------------------------------------
 # IronCalc upstreaming (specs/projects/ironcalc-upstreaming): build against our fork's

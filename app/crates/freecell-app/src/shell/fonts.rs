@@ -46,7 +46,13 @@ const INTER_BOLD: &[u8] = include_bytes!("../../assets/fonts/inter/Inter-Bold.tt
 /// Non-RIBBI static Inter weights (Medium 500, SemiBold 600), bundled for the About window's
 /// identity block (tagline + links). Same **TrueType (`glyf`)** constraint as above — both are
 /// `glyf` outlines, so `CGFont::from_data_provider` accepts them on macOS.
+///
+/// Plain-display build: these two (0.8 MB together) are embedded for this crate's tests only.
+/// The About window is their one user, and there the tagline and links are drawn in the regular
+/// face instead (see [`TAGLINE_FAMILY`]).
+#[cfg(test)]
 const INTER_MEDIUM: &[u8] = include_bytes!("../../assets/fonts/inter/Inter-Medium.ttf");
+#[cfg(test)]
 const INTER_SEMIBOLD: &[u8] = include_bytes!("../../assets/fonts/inter/Inter-SemiBold.ttf");
 
 /// Registers the bundled Inter faces with the text system and sets Inter as the app UI font
@@ -60,8 +66,6 @@ pub fn register_fonts(cx: &mut App) {
     if let Err(err) = cx.text_system().add_fonts(vec![
         Cow::Borrowed(INTER_REGULAR),
         Cow::Borrowed(INTER_BOLD),
-        Cow::Borrowed(INTER_MEDIUM),
-        Cow::Borrowed(INTER_SEMIBOLD),
     ]) {
         tracing::warn!(
             error = %err,
@@ -88,10 +92,22 @@ pub fn register_fonts(cx: &mut App) {
 // empirically by the test below; the macOS backend matches the same string because ID 1 == ID 16.
 
 /// Family name of the bundled **Inter Medium** face — the About tagline.
-pub(crate) const TAGLINE_FAMILY: &str = "Inter Medium";
+///
+/// The face is embedded only in this crate's tests; the program draws the tagline in "Inter".
+pub(crate) const TAGLINE_FAMILY: &str = if cfg!(test) {
+    "Inter Medium"
+} else {
+    GRID_FONT_FAMILY
+};
 
 /// Family name of the bundled **Inter SemiBold** face — the About links.
-pub(crate) const LINK_FAMILY: &str = "Inter SemiBold";
+///
+/// The face is embedded only in this crate's tests; the program draws the links in "Inter".
+pub(crate) const LINK_FAMILY: &str = if cfg!(test) {
+    "Inter SemiBold"
+} else {
+    GRID_FONT_FAMILY
+};
 
 #[cfg(test)]
 mod tests {

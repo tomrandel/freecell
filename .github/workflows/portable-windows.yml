@@ -32,6 +32,9 @@ jobs:
     runs-on: windows-latest
     env:
       RUSTFLAGS: -C target-feature=+crt-static
+      # Only these timezones are embedded (chrono-tz `filter-by-regex`; see `app/Cargo.toml`).
+      # The engine is always opened with "UTC".
+      CHRONO_TZ_TIMEZONE_FILTER: "^(UTC|Etc/.*|Asia/Jerusalem|Asia/Tel_Aviv|Israel)$"
     steps:
       - uses: actions/checkout@v4
 
