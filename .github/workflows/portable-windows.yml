@@ -43,9 +43,12 @@ jobs:
         with:
           workspaces: app
 
+      # `cargo rustc` instead of `cargo build` only so the linker can be asked for a map of the
+      # program (what each crate adds to its size); the flag reaches the final link alone, so the
+      # cached dependencies are not rebuilt for it.
       - name: Build freecell.exe (release, static C runtime)
         working-directory: app
-        run: cargo build --release -p freecell-app --bin freecell
+        run: cargo rustc --release -p freecell-app --bin freecell -- -C "link-arg=/MAP:${{ github.workspace }}\freecell.map"
 
       - name: Name it FreeCell-portable.exe
         shell: pwsh
@@ -60,3 +63,11 @@ jobs:
           name: freecell-windows-portable
           path: portable/FreeCell-portable.exe
           if-no-files-found: error
+
+      - name: Upload the linker map
+        uses: actions/upload-artifact@v4
+        with:
+          name: freecell-link-map
+          path: freecell.map
+          if-no-files-found: warn
+          retention-days: 7

@@ -55,8 +55,15 @@ gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "1d217ee3
 
 # gpui-component pinned to a main SHA that pins the zed rev above (resolved at
 # scaffolding time — see DECISIONS_TO_REVIEW.md, Phase 1).
-gpui-component = { git = "https://github.com/longbridge/gpui-component", rev = "a9a7341c35b62f27ff512371c62419342264710c" }
-gpui-component-assets = { git = "https://github.com/longbridge/gpui-component", rev = "a9a7341c35b62f27ff512371c62419342264710c" }
+#
+# This fork of FreeCell takes it from `tomrandel/gpui-kit` (a fork of the same repository, which
+# was renamed upstream), branch `fix/blink-cursor-after-blur`: that same SHA plus one commit. An
+# input that had been focused once kept its cursor-blink loop running after it lost focus, as soon
+# as its text was set from code — which the data row's is on every selection change. The window
+# was then repainted twice a second for as long as it stayed open; without graphics acceleration
+# that alone kept most of a processor core busy.
+gpui-component = { git = "https://github.com/tomrandel/gpui-kit", rev = "37fb04df482084f3564aed4aa10f62c8113b7b50" }
+gpui-component-assets = { git = "https://github.com/tomrandel/gpui-kit", rev = "37fb04df482084f3564aed4aa10f62c8113b7b50" }
 
 # Utility
 thiserror = "2"
@@ -121,10 +128,12 @@ opt-level = 3
 #     of a scan of the whole shared-strings table per cell (opening was quadratic);
 #   - `perf/chunked-sheet-parse`: a sheet's rows are parsed a run at a time instead of from one
 #     DOM of the whole worksheet part (which took several hundred MB on a 43 MB sheet);
-#   - `chore/zip-deflate-only`: `zip` without bzip2, zstd and AES.
+#   - `chore/zip-deflate-only`: `zip` without bzip2, zstd and AES;
+#   - `fix/text-format-input`: what is typed into a Text-formatted cell stays text ("0006" was
+#     stored as the number 6).
 [patch.crates-io]
-ironcalc = { git = "https://github.com/tomrandel/IronCalc", rev = "a4aa6d5dbddcb55aec8d633a19eaed51f43cf6b1" }
-ironcalc_base = { git = "https://github.com/tomrandel/IronCalc", rev = "a4aa6d5dbddcb55aec8d633a19eaed51f43cf6b1" }
+ironcalc = { git = "https://github.com/tomrandel/IronCalc", rev = "024c3bb517fc50173a2c88fcb007349bca48b942" }
+ironcalc_base = { git = "https://github.com/tomrandel/IronCalc", rev = "024c3bb517fc50173a2c88fcb007349bca48b942" }
 
 # ---------------------------------------------------------------------------------
 # GPL ship blocker (zed#55470). gpui pulls `sum_tree` -> `ztracing` -> `zlog` +
