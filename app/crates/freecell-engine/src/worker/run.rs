@@ -691,8 +691,20 @@ impl Worker {
         // painted, walk + bind its charts — AFTER the viewport publish above, so the cells paint
         // first and the parse is off the first-paint critical path. Walks EACH sheet the batch
         // activated (not just the final one). A no-op on every later frame.
-        for sheet in activated_sheets {
-            self.ensure_sheet_charts_discovered(sheet);
+        //
+        // A build that does not draw charts (`ALL_CHARTS_AT_OPEN`) sweeps the whole workbook here
+        // instead, on the first paint: its window tells the user once per file that there are
+        // charts and offers to delete them, so it has to know about the ones on sheets that are
+        // never opened too. A sheet with no drawing relationship is settled from its `.rels` part
+        // alone, so on a workbook without charts the sweep reads no worksheet.
+        if super::charts::ALL_CHARTS_AT_OPEN {
+            if !activated_sheets.is_empty() {
+                self.ensure_all_charts_discovered();
+            }
+        } else {
+            for sheet in activated_sheets {
+                self.ensure_sheet_charts_discovered(sheet);
+            }
         }
 
         // Font ops after the edit batch (each is standalone: its own style paste + auto-grow +

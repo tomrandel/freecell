@@ -38,6 +38,12 @@ use crate::chart::write::{AuthoredChart, SeriesRefs};
 use super::protocol::{ChartAxisKind, ChartChromeEdit, EditRejectedReason, WorkerEvent};
 use super::run::{resolve_idx, StagedCommit, UndoEntry, Worker};
 
+/// Whether the worker looks for charts in every sheet as soon as the workbook is first painted,
+/// instead of sheet by sheet as each is first shown (P11). On in the shipped build, whose window
+/// does not draw charts and tells the user about them once per file; off in this crate's tests,
+/// which pin the sheet-by-sheet behaviour.
+pub(super) const ALL_CHARTS_AT_OPEN: bool = !cfg!(test);
+
 /// The published set of live-bound charts, grouped by the sheet they're anchored on. Each
 /// [`ChartSpec`]'s `chart` field carries the **current** (live-resolved) values; the rest of the
 /// envelope (retained source, anchor, origin) is unchanged from load, so the UI derives fidelity and

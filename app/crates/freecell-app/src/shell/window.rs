@@ -512,8 +512,10 @@ impl WorkbookWindow {
         if !crate::chart::CHARTS_SHOWN {
             // Charts are not supported in this build, so nothing is installed into the grid: no
             // chart is drawn, selected or edited. The window says once per chart that it is there
-            // and offers to delete it. A chart that is kept stays in the file untouched (the
-            // worker's save carries the source's charts over).
+            // and offers to delete it — in practice once per file, on opening it: the worker of
+            // this build looks through every sheet at the first paint and publishes the charts
+            // together. A chart that is kept stays in the file untouched (the worker's save
+            // carries the source's charts over).
             let found: Vec<(SheetId, ChartId)> = snapshot
                 .sheets
                 .iter()
@@ -1823,12 +1825,12 @@ impl WorkbookWindow {
             ActiveModal::Charts { charts } => {
                 let one = charts.len() == 1;
                 let detail = if one {
-                    "This sheet has a chart. Charts are not shown in this program. You can keep \
+                    "This file has a chart. Charts are not shown in this program. You can keep \
                      it in the file or delete it."
                         .to_string()
                 } else {
                     format!(
-                        "This sheet has {} charts. Charts are not shown in this program. You can \
+                        "This file has {} charts. Charts are not shown in this program. You can \
                          keep them in the file or delete them.",
                         charts.len()
                     )
@@ -1864,6 +1866,10 @@ impl WorkbookWindow {
                 .items_center()
                 .justify_center()
                 .bg(rgb(0x000000).opacity(0.3))
+                // Occlude what is behind the dialog (as the chrome's popover backdrop does): a
+                // click on one of its buttons used to move the grid selection to the cell under it
+                // as well.
+                .occlude()
                 .child(card)
                 .into_any_element(),
         )
