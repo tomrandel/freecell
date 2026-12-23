@@ -109,6 +109,10 @@ enum ActiveModal {
     /// `functional_spec.md F3`, opened from [`WorkerEvent::MergeNeedsConfirm`]). **Merge**
     /// re-sends `MergeCells { area, confirmed: true }`; **Cancel** dismisses with no change.
     Confirm { sheet: SheetId, area: CellRange },
+    /// Charts found in the workbook, which this build neither draws nor edits
+    /// (`crate::chart::CHARTS_SHOWN`). **Keep** leaves them in the file untouched; **Delete**
+    /// removes them (a `Command::DeleteChart` each; the next save leaves them out of the file).
+    Charts { charts: Vec<(SheetId, ChartId)> },
 }
 
 /// A document window's shell state + lifecycle.
@@ -182,6 +186,9 @@ pub struct WorkbookWindow {
     /// `ui_design §3.1`); loaded charts are never tracked here, so opening a file never auto-opens a
     /// panel.
     known_authored_charts: HashSet<ChartId>,
+    /// The charts the window has already told the user about (the keep-or-delete prompt of a build
+    /// without charts, `crate::chart::CHARTS_SHOWN`), so each chart is asked about once.
+    charts_told: HashSet<ChartId>,
 
     /// Keeps the worker→UI event task alive for the window's lifetime.
     _event_task: gpui::Task<()>,
@@ -364,6 +371,7 @@ impl WorkbookWindow {
             installed_chart_version: 0,
             installed_chart_sheets: Vec::new(),
             known_authored_charts: HashSet::new(),
+            charts_told: HashSet::new(),
             _event_task: event_task,
         }
     }
@@ -500,6 +508,30 @@ impl WorkbookWindow {
         let snapshot = self.client.chart_snapshot();
         if snapshot.version == self.installed_chart_version {
             return; // charts unchanged since the last install
+        }
+        if !crate::chart::CHARTS_SHOWN {
+            // Charts are not supported in this build, so nothing is installed into the grid: no
+            // chart is drawn, selected or edited. The window says once per chart that it is there
+            // and offers to delete it. A chart that is kept stays in the file untouched (the
+            // worker's save carries the source's charts over).
+            let found: Vec<(SheetId, ChartId)> = snapshot
+                .sheets
+                .iter()
+                .flat_map(|(sheet, specs)| specs.iter().map(move |spec| (*sheet, spec.id)))
+                .filter(|(_, id)| !self.charts_told.contains(id))
+                .collect();
+            if !found.is_empty() {
+                if self.modal.is_some() {
+                    // Another dialog is up. The version is left as it was, so the next publish
+                    // comes back here and asks then.
+                    return;
+                }
+                self.charts_told.extend(found.iter().map(|(_, id)| *id));
+                self.modal = Some(ActiveModal::Charts { charts: found });
+                cx.notify();
+            }
+            self.installed_chart_version = snapshot.version;
+            return;
         }
         // Clear any sheet that no longer carries charts, then (re)install the current set.
         let present: Vec<SheetId> = snapshot.sheets.iter().map(|(sheet, _)| *sheet).collect();
@@ -1073,6 +1105,20 @@ impl WorkbookWindow {
             area,
             confirmed: true,
         });
+        cx.notify();
+    }
+
+    /// Charts prompt → **Delete**: drop every chart the prompt named. Each is one
+    /// `Command::DeleteChart` (its own undo step); the next save leaves them out of the file.
+    fn delete_unsupported_charts(
+        &mut self,
+        charts: Vec<(SheetId, ChartId)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.modal = None;
+        for (sheet, id) in charts {
+            self.client.send(Command::DeleteChart { sheet, id });
+        }
         cx.notify();
     }
 
@@ -1772,6 +1818,41 @@ impl WorkbookWindow {
                         })),
                 ],
             ),
+            // Charts are not supported in this build: say so once, then Delete (ghost) or Keep
+            // (primary, rightmost — keeping changes nothing in the file).
+            ActiveModal::Charts { charts } => {
+                let one = charts.len() == 1;
+                let detail = if one {
+                    "This sheet has a chart. Charts are not shown in this program. You can keep \
+                     it in the file or delete it."
+                        .to_string()
+                } else {
+                    format!(
+                        "This sheet has {} charts. Charts are not shown in this program. You can \
+                         keep them in the file or delete them.",
+                        charts.len()
+                    )
+                };
+                let to_delete = charts.clone();
+                dialog_card(
+                    "Charts are not supported",
+                    &detail,
+                    vec![
+                        Button::new("delete-charts")
+                            .label(if one { "Delete Chart" } else { "Delete Charts" })
+                            .ghost()
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                this.delete_unsupported_charts(to_delete.clone(), cx)
+                            })),
+                        Button::new("keep-charts")
+                            .label("Keep")
+                            .primary()
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.dismiss_modal(window, cx)
+                            })),
+                    ],
+                )
+            }
         };
         Some(
             div()

@@ -4018,9 +4018,12 @@ impl GridView {
         // BODY quadrant's dest rect and positioned against the body's `qorigin` (`freeze-panes/
         // functional_spec.md §4`; a chart anchored under a frozen band is the known minor
         // limitation). Absent when the band fills the viewport. `M=K=0` → the full content rect.
-        if let (Some(layer), Some(body)) =
-            (self.charts.get(&self.active_sheet), frame.body_quadrant())
-        {
+        if let (Some(layer), Some(body)) = (
+            self.charts
+                .get(&self.active_sheet)
+                .filter(|_| crate::chart::CHARTS_SHOWN),
+            frame.body_quadrant(),
+        ) {
             let (body_dx, body_dy, body_dw, body_dh) = body.dest;
             // The per-frame scan touches only the tiny `placements` (P11 "off-screen free", via
             // [`on_screen_charts`]): off-screen charts are culled without ever borrowing their heavy

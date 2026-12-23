@@ -31,6 +31,14 @@ pub mod style;
 
 pub use in_grid::{in_grid_chart_element, render_mode, RenderMode};
 
+/// Whether charts are drawn, inserted and edited. This build is a plain reader and writer of cell
+/// data, so they are not: a workbook's charts stay in the file untouched, nothing of them is drawn,
+/// the action row has no chart button, and the window says once that the charts are there and
+/// offers to delete them (`DocumentWindow::sync_charts`). Being a constant, it also lets the
+/// compiler leave the chart widgets out of the program. It stays on in this crate's own tests,
+/// which exercise the chart code.
+pub const CHARTS_SHOWN: bool = cfg!(test);
+
 use freecell_chart_model::{Chart, ChartKind};
 
 /// Build the chart element for any supported chart kind, dispatching to the right widget.
