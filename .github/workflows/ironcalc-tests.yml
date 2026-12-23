@@ -1,0 +1,48 @@
+# `ironcalc-tests` — run the xlsx crate's tests of our IronCalc fork (`tomrandel/IronCalc`).
+#
+# The fork has no workflows of its own enabled, so its branches are tested from here: push this
+# branch with the ref to test (a branch name or commit) in `.github/ironcalc-test-ref`.
+
+name: ironcalc-tests
+
+on:
+  push:
+    branches:
+      - ironcalc-tests
+
+concurrency:
+  group: ironcalc-tests
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: ironcalc xlsx crate tests (Linux)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Which IronCalc ref
+        id: ref
+        run: echo "ref=$(tr -d '[:space:]' < .github/ironcalc-test-ref)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          repository: tomrandel/IronCalc
+          ref: ${{ steps.ref.outputs.ref }}
+          path: ironcalc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ironcalc
+
+      - name: Formatting differences (shown, never failing)
+        working-directory: ironcalc
+        continue-on-error: true
+        run: cargo fmt -p ironcalc -- --check
+
+      - name: Test the xlsx crate
+        working-directory: ironcalc
+        run: cargo test -p ironcalc
