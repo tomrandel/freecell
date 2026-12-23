@@ -39,8 +39,10 @@ use crate::grid::GRID_FONT_FAMILY;
 /// (Linux's loader tolerates CFF, so it would look fine there and break only on macOS).
 const INTER_REGULAR: &[u8] = include_bytes!("../../assets/fonts/inter/Inter-Regular.ttf");
 const INTER_BOLD: &[u8] = include_bytes!("../../assets/fonts/inter/Inter-Bold.ttf");
-const INTER_ITALIC: &[u8] = include_bytes!("../../assets/fonts/inter/Inter-Italic.ttf");
-const INTER_BOLD_ITALIC: &[u8] = include_bytes!("../../assets/fonts/inter/Inter-BoldItalic.ttf");
+// Plain-display build: the two italic faces (Inter-Italic, Inter-BoldItalic; 0.8 MB together)
+// are not embedded. Nothing in this build draws italic text — the grid shows cells without
+// styling and the chrome uses upright faces only — and if something ever asks for italic, the
+// platform text system slants the upright face instead.
 /// Non-RIBBI static Inter weights (Medium 500, SemiBold 600), bundled for the About window's
 /// identity block (tagline + links). Same **TrueType (`glyf`)** constraint as above — both are
 /// `glyf` outlines, so `CGFont::from_data_provider` accepts them on macOS.
@@ -58,8 +60,6 @@ pub fn register_fonts(cx: &mut App) {
     if let Err(err) = cx.text_system().add_fonts(vec![
         Cow::Borrowed(INTER_REGULAR),
         Cow::Borrowed(INTER_BOLD),
-        Cow::Borrowed(INTER_ITALIC),
-        Cow::Borrowed(INTER_BOLD_ITALIC),
         Cow::Borrowed(INTER_MEDIUM),
         Cow::Borrowed(INTER_SEMIBOLD),
     ]) {

@@ -29,6 +29,14 @@ use gpui_platform::application;
 
 use freecell_app::shell::{register_fonts, AppAssets, FreeCellApp};
 
+// Windows: use mimalloc instead of the process heap. Opening a workbook is allocation-heavy (a
+// few small heap blocks per cell while the sheet XML is parsed and the model is built), and the
+// Windows process heap is markedly slower at that than mimalloc. Other platforms keep their
+// system allocator.
+#[cfg(target_os = "windows")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// Parses an optional `--exit-after-ms <n>` argument (the render-spike safety valve).
 fn exit_after_ms() -> Option<u64> {
     let args: Vec<String> = std::env::args().collect();

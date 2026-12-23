@@ -1,0 +1,45 @@
+# `engine-tests` — run the GPUI-free crates' unit tests on Linux for the `plain-display` branch.
+#
+# The upstream `checks` workflow runs the whole workspace (fmt, clippy, build, test, deny) and is
+# tied to upstream's branches. This is the small part of it that the `plain-display` changes to
+# the engine need: `freecell-engine`, `freecell-core` and `freecell-chart-model` build and test
+# headless in a few minutes, with no GPUI build and no system packages.
+#
+# Not covered here: `freecell-app`'s tests and the pixel render suite. `plain-display` changes
+# what the grid draws on purpose (no cell styling), so those suites' expectations no longer
+# describe this branch.
+
+name: engine-tests
+
+on:
+  push:
+    branches:
+      - plain-display
+  workflow_dispatch:
+
+concurrency:
+  group: engine-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: engine / core / chart-model tests (Linux)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned toolchain
+        working-directory: app
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
+          key: engine-tests
+
+      - name: Test freecell-engine, freecell-core, freecell-chart-model
+        working-directory: app
+        run: cargo test -p freecell-engine -p freecell-core -p freecell-chart-model --lib

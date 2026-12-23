@@ -181,6 +181,9 @@ async-channel = "2"
 # FFI (no crate) and Linux shells out to `xdg-mime`, so this dep is Windows-only.
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = ["Win32_UI_Shell", "Win32_System_Com"] }
+# The process-wide allocator on Windows (`main.rs`): faster than the Windows process heap for the
+# many small allocations of a workbook load. `default-features = false` = no secure mode.
+mimalloc = { version = "0.1", default-features = false }
 
 [dev-dependencies]
 # Phase 9 chrome interaction tests drive `ChromeView` through gpui's headless

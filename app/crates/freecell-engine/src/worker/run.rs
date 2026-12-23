@@ -395,6 +395,7 @@ impl Worker {
         // a silent zombie. `AssertUnwindSafe` is sound for the same reason as the six existing
         // guards: the closure touches only the immutable `source` and the not-yet-built document,
         // which is dropped on unwind.
+        let load_started = std::time::Instant::now();
         let doc = match catch_unwind(AssertUnwindSafe(|| WorkbookDocument::from_source(&source))) {
             Ok(Ok(doc)) => doc,
             Ok(Err(error)) => {
@@ -409,6 +410,7 @@ impl Worker {
                 return;
             }
         };
+        let load_us = load_started.elapsed().as_micros() as u64;
 
         let mut worker = Worker {
             doc,
@@ -466,7 +468,14 @@ impl Worker {
         // Build the active sheet's style & geometry cache on open, so first paint has geometry +
         // styles resident (values follow on the first `SetViewport`). Non-active sheets build on
         // first activation (`components/style_cache.md §Lifecycle`).
+        let cache_started = std::time::Instant::now();
         worker.build_and_store_cache(worker.active_sheet);
+        // The two phases of an open, for anyone timing a big file (`RUST_LOG=debug`).
+        tracing::debug!(
+            load_us,
+            cache_us = cache_started.elapsed().as_micros() as u64,
+            "worker: opened document"
+        );
         // Publish the CF rule list for every sheet that already carries rules (an opened file), so
         // the window can build a CF sidebar synchronously without waiting for a mutation.
         worker.publish_all_cond_fmt_on_open();

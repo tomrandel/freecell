@@ -107,6 +107,14 @@ fn discover_sheet_drawing<R: std::io::Read + std::io::Seek>(
     archive: &mut zip::ZipArchive<R>,
     sheet_part: &str,
 ) -> Result<Option<SheetDrawing>> {
+    // Settle "this worksheet has no drawing" from its (tiny) `_rels` part before touching the
+    // worksheet XML itself. Reading a worksheet here means inflating the whole part and building
+    // a DOM of it only to look for one `<drawing>` element; for a big data sheet (tens of MB of
+    // XML) that is seconds of work and hundreds of MB of memory — paid right after open (the
+    // lazy discovery on first paint) and twice more on every save.
+    if !sheet_may_have_drawing(archive, sheet_part) {
+        return Ok(None);
+    }
     let sheet_xml = xlsx::read_entry_from(archive, sheet_part)?;
     let Some((rel_id, drawing_part, rel_type)) =
         worksheet_drawing(&sheet_xml, sheet_part, archive)?
@@ -125,6 +133,40 @@ fn discover_sheet_drawing<R: std::io::Read + std::io::Seek>(
         drawing_rel_type: rel_type,
         charts,
     }))
+}
+
+/// Whether a worksheet can carry a `<drawing>` at all, judged from its `_rels` part alone (no
+/// worksheet XML is read). A `<drawing r:id>` always resolves through the sheet's own `_rels`, so:
+///
+/// - no `_rels` part → no drawing can resolve → `false`;
+/// - a `_rels` part none of whose relationships is a drawing → `false`. A relationship counts as
+///   a drawing by its `Type` (`…/relationships/drawing`, transitional or strict) **or**, to stay
+///   on the safe side with writers that mistype it, by a target that is an XML part under a
+///   `drawings` folder (a legacy VML drawing is a `.vml` part and is not one);
+/// - anything else — including a `_rels` part that can't be read or parsed — → `true`, which
+///   sends the worksheet down the full path in [`worksheet_drawing`], unchanged (and that path
+///   reports the damage).
+///
+/// So this only ever skips work for worksheets the full path would have answered `None` for.
+fn sheet_may_have_drawing<R: std::io::Read + std::io::Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    sheet_part: &str,
+) -> bool {
+    let rels_part = xlsx::rels_part_for(sheet_part);
+    if !xlsx::has_entry(archive, &rels_part) {
+        return false;
+    }
+    let Ok(rels_xml) = xlsx::read_entry_from(archive, &rels_part) else {
+        return true;
+    };
+    let Ok(rels) = xlsx::parse_rels(&rels_xml) else {
+        return true;
+    };
+    rels.values().any(|rel| {
+        let target = rel.target.to_ascii_lowercase();
+        rel.rel_type.ends_with("/drawing")
+            || (target.contains("drawings/") && target.ends_with(".xml"))
+    })
 }
 
 /// Resolves a worksheet's `<drawing r:id>` to its drawing part via the sheet's `_rels`.

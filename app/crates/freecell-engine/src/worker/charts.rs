@@ -277,7 +277,14 @@ impl Worker {
         let Some(part) = self.chart_sheet_parts.get(&sheet).cloned() else {
             return; // not a file worksheet (added in-session) → no file charts
         };
-        match crate::chart::discover_and_parse_for_part(&path, &part) {
+        let started = std::time::Instant::now();
+        let discovered = crate::chart::discover_and_parse_for_part(&path, &part);
+        tracing::debug!(
+            %part,
+            discover_us = started.elapsed().as_micros() as u64,
+            "worker: looked for the sheet's charts"
+        );
+        match discovered {
             Ok(specs) => {
                 if self.bind_discovered(sheet, specs) {
                     self.chart_version += 1;

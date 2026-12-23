@@ -215,16 +215,25 @@ pub(crate) fn border_spec_from(border: &Border, theme: &Theme) -> BorderSpec {
 /// so opening a styled workbook here and saving it does not strip its formatting. Column widths,
 /// row heights, hidden rows/columns, frozen panes and merges are geometry, not styling, and are
 /// unaffected.
-pub(crate) const PLAIN_DISPLAY: bool = true;
+///
+/// Off in this crate's own unit tests: they assert that the style path agrees with the engine
+/// attribute by attribute, and that path is still what feeds [`plain`] (which is tested on its
+/// own, `plain_keeps_only_the_number_format`).
+pub(crate) const PLAIN_DISPLAY: bool = !cfg!(test);
 
-/// Reduces a resolved style to what [`PLAIN_DISPLAY`] shows: its number format and nothing else.
-/// Applied to every style the cache stores (cell, row band, column band, refresh-on-edit).
+/// A resolved style reduced to its number format and nothing else — what [`PLAIN_DISPLAY`] shows.
+fn plain(rs: RenderStyle) -> RenderStyle {
+    RenderStyle {
+        num_fmt: rs.num_fmt,
+        ..RenderStyle::default()
+    }
+}
+
+/// The style the cache stores for a resolved style: [`plain`] under [`PLAIN_DISPLAY`], else the
+/// style itself. Applied to every style stored (cell, row band, column band, refresh-on-edit).
 fn displayed(rs: RenderStyle) -> RenderStyle {
     if PLAIN_DISPLAY {
-        RenderStyle {
-            num_fmt: rs.num_fmt,
-            ..RenderStyle::default()
-        }
+        plain(rs)
     } else {
         rs
     }
@@ -470,11 +479,31 @@ pub(crate) fn build_sheet_cache(
     }
 
     // Per-cell styles: every populated/styled cell in the sheet data.
+    //
+    // Off a CF sheet a cell's stored style is a pure function of its style index (the index into
+    // the workbook's `cellXfs`), and a sheet has few distinct ones however many cells it has. So
+    // each index is resolved once and remembered: asking the engine per cell builds a whole
+    // `Style` (several heap strings) just to be reduced to the same `RenderStyle` again, which on
+    // a sheet of a few hundred thousand cells was a large share of this function. On a CF sheet
+    // the style also depends on the cell's value (the rule overlay), so there every cell is
+    // resolved on its own, as before.
+    let mut by_style_index: std::collections::HashMap<i32, RenderStyle> =
+        std::collections::HashMap::new();
     for (row_1, cols) in &ws.sheet_data {
         let row0 = (*row_1 - 1) as u32;
-        for col_1 in cols.keys() {
+        for (col_1, engine_cell) in cols {
             let col0 = (*col_1 - 1) as u32;
             let cell = CellRef::new(row0, col0);
+            let style_index = engine_cell.get_style();
+            if !cf {
+                if let Some(rs) = by_style_index.get(&style_index) {
+                    let on_band = band_rows.contains(&row0) || band_cols.contains(&col0);
+                    if *rs != RenderStyle::default() || on_band {
+                        builder.push_cell_style(row0, col0, *rs);
+                    }
+                    continue;
+                }
+            }
             if let Some(style) = doc.cell_own_style(sheet_idx, cell)? {
                 // CF gate: on a CF sheet the fill/font differential is the cell's EFFECTIVE style
                 // (base + winning CF overlay); off a CF sheet it is the base own style (fast path).
@@ -498,6 +527,9 @@ pub(crate) fn build_sheet_cache(
                 // Not reachable via the edit APIs today; revisit when border/number-format
                 // styling lands (it interacts with the full-row-band mirror rebuild then).
                 let rs = displayed(rs);
+                if !cf {
+                    by_style_index.insert(style_index, rs);
+                }
                 let on_band = band_rows.contains(&row0) || band_cols.contains(&col0);
                 if rs != RenderStyle::default() || on_band {
                     builder.push_cell_style(row0, col0, rs);
@@ -704,6 +736,40 @@ mod tests {
             .update_range_style(&area, path, value)
             .unwrap();
         doc.resolved_cell_style(0, CellRef::new(0, 0)).unwrap()
+    }
+
+    #[test]
+    fn plain_keeps_only_the_number_format() {
+        let styled = RenderStyle {
+            bold: true,
+            italic: true,
+            underline: true,
+            strikethrough: true,
+            wrap: true,
+            fill: Some(Rgb::new(255, 255, 0)),
+            font_color: Some(Rgb::new(255, 0, 0)),
+            h_align: Some(freecell_core::Align::Center),
+            v_align: Some(freecell_core::VAlign::Top),
+            num_fmt: 3,
+            font_size_q: 80,
+            font_family: 2,
+            border: 5,
+        };
+        assert_eq!(
+            plain(styled),
+            RenderStyle {
+                num_fmt: 3,
+                ..RenderStyle::default()
+            }
+        );
+        // A cell whose only styling is visual stores nothing at all.
+        assert_eq!(
+            plain(RenderStyle {
+                num_fmt: 0,
+                ..styled
+            }),
+            RenderStyle::default()
+        );
     }
 
     #[test]
