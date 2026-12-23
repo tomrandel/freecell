@@ -130,7 +130,7 @@ opt-level = 3
 # - `panic` stays `unwind`: the worker's crash guards are `catch_unwind`s.
 # ---------------------------------------------------------------------------------
 [profile.release]
-lto = "thin"
+lto = "fat"
 codegen-units = 1
 strip = true
 
