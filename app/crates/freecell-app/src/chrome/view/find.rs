@@ -246,8 +246,21 @@ impl ChromeView {
             .border_color(rgb(HAIRLINE))
             .debug_selector(|| "find-all-list".into())
             .child(body)
+            // The scrollbar sizes itself to its parent and draws along that parent's right
+            // edge, so it gets a strip of its own on the right of the list.
             .children((count > FIND_LIST_MAX_ROWS).then(|| {
-                Scrollbar::vertical(&self.find_list_scroll).scrollbar_show(ScrollbarShow::Always)
+                div()
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .bottom_0()
+                    .w(px(FIND_LIST_SCROLLBAR_W))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        Scrollbar::vertical(&self.find_list_scroll)
+                            .scrollbar_show(ScrollbarShow::Always),
+                    )
             }))
     }
 

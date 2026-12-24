@@ -25,7 +25,7 @@ use ironcalc_base::cell::CellValue;
 use ironcalc_base::expressions::types::Area;
 use ironcalc_base::formatter::format::format_number;
 use ironcalc_base::locale::get_locale;
-use ironcalc_base::types::{Cell, CellType, Font, Style, Worksheet};
+use ironcalc_base::types::{Cell, CellType, Font, Style, Workbook, Worksheet};
 use ironcalc_base::Model;
 
 use crate::chart::binding::CellData; // engine-free resolved value the live-binding read produces
@@ -1318,16 +1318,38 @@ impl WorkbookDocument {
             return Ok(Vec::new());
         }
         let ws = self.worksheet(sheet_idx)?;
+        let workbook = &self.model.get_model().workbook;
+        // A sheet repeats the same strings many times (a branch name on every row), and a text
+        // cell only holds an index into the workbook's string table: each string is judged once
+        // and the verdict reused for every cell that points at it (0 = not judged yet, 1 = no
+        // match, 2 = match). On a sheet of text cells that makes a scan a walk over the cells
+        // with no content built at all.
+        let mut string_verdicts = vec![0u8; workbook.shared_strings.len()];
         let mut matches = Vec::new();
         for (row_1, cols) in &ws.sheet_data {
             let row0 = (*row_1 - 1).max(0) as u32;
-            for col_1 in cols.keys() {
+            for (col_1, data) in cols {
                 let col0 = (*col_1 - 1).max(0) as u32;
                 let cell = CellRef::new(row0, col0);
-                // `cell_content` returns the formula text for formula cells (Excel "Look in:
-                // Formulas") — the same raw string `replace_in_cell` edits (`§4.3`).
-                let content = self.cell_content(sheet_idx, cell).unwrap_or_default();
-                if freecell_core::find::cell_matches(&content, query, match_case, whole_cell) {
+                let hit = match plain_text(data, workbook) {
+                    Some((index, text)) => {
+                        let verdict = &mut string_verdicts[index];
+                        if *verdict == 0 {
+                            let hit = freecell_core::find::cell_matches(
+                                text, query, match_case, whole_cell,
+                            );
+                            *verdict = if hit { 2 } else { 1 };
+                        }
+                        *verdict == 2
+                    }
+                    None => {
+                        // `cell_content` returns the formula text for formula cells (Excel "Look
+                        // in: Formulas") — the same raw string `replace_in_cell` edits (`§4.3`).
+                        let content = self.cell_content(sheet_idx, cell).unwrap_or_default();
+                        freecell_core::find::cell_matches(&content, query, match_case, whole_cell)
+                    }
+                };
+                if hit {
                     matches.push(cell);
                 }
             }
@@ -1344,8 +1366,18 @@ impl WorkbookDocument {
         matches: &[CellRef],
     ) -> freecell_core::find::MatchTexts {
         let mut texts = freecell_core::find::MatchTexts::with_capacity(matches.len());
+        let workbook = &self.model.get_model().workbook;
+        let sheet_data = self.worksheet(sheet_idx).ok().map(|ws| &ws.sheet_data);
         for cell in matches {
-            texts.push(&self.cell_content(sheet_idx, *cell).unwrap_or_default());
+            let (row_1, col_1) = to_engine_coords(*cell);
+            let stored = sheet_data
+                .and_then(|rows| rows.get(&row_1))
+                .and_then(|cols| cols.get(&col_1))
+                .and_then(|data| plain_text(data, workbook));
+            match stored {
+                Some((_, text)) => texts.push(text),
+                None => texts.push(&self.cell_content(sheet_idx, *cell).unwrap_or_default()),
+            }
         }
         texts
     }
@@ -2002,6 +2034,24 @@ fn resolve_text_color(model: &Model, sheet: u32, row: i32, col: i32, style: &Sty
     };
     let locale = get_locale(&model.workbook.settings.locale).ok()?;
     format_color_rgb(format_number(value, &style.num_fmt, locale).color?)
+}
+
+/// The text of `data` when it is a **plain text cell** — one whose raw content is exactly its
+/// entry in the workbook's string table — together with that entry's index; `None` for every
+/// other cell (numbers, formulas, booleans, and text whose style carries a quote prefix, which
+/// the engine shows with a leading apostrophe), whose content the engine has to build.
+///
+/// Reading it here instead of through [`WorkbookDocument::cell_content`] skips what that does
+/// for every cell — look the cell up again, build its whole [`Style`], copy the string — which
+/// is what a find scan over a big sheet of text cells spends its time on.
+fn plain_text<'a>(data: &Cell, workbook: &'a Workbook) -> Option<(usize, &'a str)> {
+    let Cell::SharedString { si, s } = data else {
+        return None;
+    };
+    let string_index = usize::try_from(*si).ok()?;
+    let text = workbook.shared_strings.get(string_index)?;
+    let style = workbook.styles.cell_xfs.get(usize::try_from(*s).ok()?)?;
+    (!style.quote_prefix).then_some((string_index, text.as_str()))
 }
 
 /// Converts a 0-based [`CellRef`] to IronCalc's 1-based `(row, column)` `i32` coordinates.
@@ -3152,6 +3202,63 @@ mod tests {
         );
         // An empty query never matches.
         assert!(doc.find_matches(0, "", false, false).unwrap().is_empty());
+    }
+
+    #[test]
+    fn find_agrees_with_cell_content_for_every_kind_of_cell() {
+        // A find reads plain text cells straight from the string table and judges each string
+        // once; every other cell goes through `cell_content`. Whatever the road, the matches and
+        // the Find All texts must be exactly what `cell_content` says the cells hold.
+        let mut doc = WorkbookDocument::new_empty().unwrap();
+        let inputs: [(u32, u32, &str); 9] = [
+            (0, 0, "branch"), // one string in several cells
+            (1, 0, "branch"),
+            (2, 0, "Branch"),
+            (0, 1, "007"),  // a number
+            (1, 1, "'007"), // text with a quote prefix
+            (2, 1, "7"),
+            (0, 2, "=A1&\"7\""), // a formula: matched by its text
+            (1, 2, "TRUE"),
+            (2, 2, "סבון 700 מל"),
+        ];
+        for (row, col, input) in inputs {
+            doc.set_cell_input(0, CellRef::new(row, col), input)
+                .unwrap();
+        }
+        let content = |cell: CellRef| doc.cell_content(0, cell).unwrap_or_default();
+        for query in ["branch", "Branch", "7", "'0", "00", "a1", "true", "מל", "zzz"] {
+            for (match_case, whole_cell) in
+                [(false, false), (true, false), (false, true), (true, true)]
+            {
+                let mut expected: Vec<CellRef> = inputs
+                    .iter()
+                    .map(|(row, col, _)| CellRef::new(*row, *col))
+                    .filter(|cell| {
+                        freecell_core::find::cell_matches(
+                            &content(*cell),
+                            query,
+                            match_case,
+                            whole_cell,
+                        )
+                    })
+                    .collect();
+                expected.sort_unstable_by_key(|c| (c.row, c.col));
+                let found = doc.find_matches(0, query, match_case, whole_cell).unwrap();
+                assert_eq!(
+                    found, expected,
+                    "query {query:?}, match_case {match_case}, whole_cell {whole_cell}"
+                );
+                let texts = doc.match_texts(0, &found);
+                assert_eq!(texts.len(), found.len());
+                for (index, cell) in found.iter().enumerate() {
+                    assert_eq!(texts.get(index), Some(content(*cell).as_str()));
+                }
+            }
+        }
+        // The repeated string is found in each of its cells.
+        assert_eq!(doc.find_matches(0, "branch", false, true).unwrap().len(), 3);
+        // The quoted text shows its apostrophe, so it is not read from the string table.
+        assert_eq!(content(CellRef::new(1, 1)), "'007");
     }
 
     #[test]
