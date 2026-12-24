@@ -23,7 +23,69 @@ pub fn cell_matches(content: &str, query: &str, match_case: bool, whole_cell: bo
     if whole_cell {
         str_eq(content, query, case_insensitive)
     } else {
-        find_from(content, query, 0, case_insensitive).is_some()
+        contains(content, query, case_insensitive)
+    }
+}
+
+/// The text the **Find All** list shows beside each match's address: one entry per match, in the
+/// same order as the match list, packed into a single buffer (one allocation for the text of
+/// every match instead of one `String` each — a query that matches most of a huge sheet stays
+/// cheap). Each entry is the cell's raw content cut to [`MatchTexts::MAX_CHARS`] characters, with
+/// control characters (line breaks, tabs) shown as spaces so every entry is one line.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MatchTexts {
+    buf: String,
+    /// The end offset of each entry in `buf` (an entry starts where the one before it ends).
+    ends: Vec<u32>,
+}
+
+impl MatchTexts {
+    /// The most characters kept per entry; longer content ends in `…`.
+    pub const MAX_CHARS: usize = 120;
+
+    /// An empty list with room for `entries` entries.
+    pub fn with_capacity(entries: usize) -> Self {
+        Self {
+            buf: String::new(),
+            ends: Vec::with_capacity(entries),
+        }
+    }
+
+    /// Append the entry for the next match.
+    pub fn push(&mut self, content: &str) {
+        let start = self.buf.len();
+        let mut chars = content.chars();
+        for ch in chars.by_ref().take(Self::MAX_CHARS) {
+            self.buf.push(if ch.is_control() { ' ' } else { ch });
+        }
+        if chars.next().is_some() {
+            self.buf.push('…');
+        }
+        // Offsets are `u32`: past 4 GB of text (not reachable with real sheets) entries are empty.
+        if self.buf.len() > u32::MAX as usize {
+            self.buf.truncate(start);
+        }
+        self.ends.push(self.buf.len() as u32);
+    }
+
+    /// The number of entries.
+    pub fn len(&self) -> usize {
+        self.ends.len()
+    }
+
+    /// Whether there are no entries.
+    pub fn is_empty(&self) -> bool {
+        self.ends.is_empty()
+    }
+
+    /// The entry of match `index`, or `None` past the end.
+    pub fn get(&self, index: usize) -> Option<&str> {
+        let end = *self.ends.get(index)? as usize;
+        let start = match index {
+            0 => 0,
+            _ => self.ends[index - 1] as usize,
+        };
+        self.buf.get(start..end)
     }
 }
 
@@ -76,16 +138,31 @@ fn str_eq(a: &str, b: &str, case_insensitive: bool) -> bool {
     }
 }
 
-/// The char index of the first occurrence of `needle` in `haystack` at or after `start`
-/// (case-(in)sensitive), or `None`. Char-based (not byte-based) so a case-insensitive match never
-/// splits a multi-byte char.
-fn find_from(haystack: &str, needle: &str, start: usize, case_insensitive: bool) -> Option<usize> {
-    let hay: Vec<char> = haystack.chars().collect();
-    let ndl: Vec<char> = needle.chars().collect();
-    if ndl.is_empty() || ndl.len() > hay.len() {
-        return None;
+/// Whether `needle` occurs anywhere in `haystack` (case-(in)sensitive). Compares char by char
+/// from each char boundary, so a case-insensitive match never splits a multi-byte char, and
+/// allocates nothing — this runs once per populated cell of the sheet on every find.
+fn contains(haystack: &str, needle: &str, case_insensitive: bool) -> bool {
+    if needle.is_empty() {
+        return false;
     }
-    (start..=hay.len() - ndl.len()).find(|&i| matches_at(&hay, i, &ndl, case_insensitive))
+    if !case_insensitive {
+        return haystack.contains(needle);
+    }
+    let mut rest = haystack;
+    loop {
+        let mut hay = rest.chars();
+        if needle
+            .chars()
+            .all(|n| hay.next().is_some_and(|h| chars_eq_ci(h, n)))
+        {
+            return true;
+        }
+        let mut step = rest.chars();
+        if step.next().is_none() {
+            return false;
+        }
+        rest = step.as_str();
+    }
 }
 
 /// Whether `needle` sits at char position `pos` of `hay` (case-(in)sensitive, char-by-char).
@@ -196,6 +273,53 @@ mod tests {
             replace_in_cell("=A1+A1", "A1", "B2", true, false).as_deref(),
             Some("=B2+B2")
         );
+    }
+
+    #[test]
+    fn substring_found_at_start_middle_and_end() {
+        for (content, query) in [
+            ("abcdef", "abc"),
+            ("abcdef", "cd"),
+            ("abcdef", "DEF"),
+            ("abcdef", "f"),
+            ("abcdef", "abcdef"),
+            ("aab", "ab"),
+            ("סבון 500 מל", "500"),
+            ("סבון 500 מל", "מל"),
+            ("סבון 500 מל", "סבון"),
+        ] {
+            assert!(cell_matches(content, query, false, false), "{query} in {content}");
+            assert!(
+                cell_matches(content, &query.to_lowercase(), true, false),
+                "{query} in {content}, exact case"
+            );
+        }
+        for (content, query) in [("abcdef", "abcdefg"), ("abcdef", "ac"), ("", "a"), ("מל", "מלא")] {
+            assert!(!cell_matches(content, query, false, false), "{query} in {content}");
+            assert!(!cell_matches(content, query, true, false), "{query} in {content}");
+        }
+    }
+
+    #[test]
+    fn match_texts_pack_one_line_per_match() {
+        let mut texts = MatchTexts::with_capacity(4);
+        assert!(texts.is_empty());
+        texts.push("0006");
+        texts.push("");
+        texts.push("סבון\n500\tמל");
+        texts.push(&"x".repeat(MatchTexts::MAX_CHARS + 5));
+        assert_eq!(texts.len(), 4);
+        assert_eq!(texts.get(0), Some("0006"));
+        assert_eq!(texts.get(1), Some(""));
+        assert_eq!(texts.get(2), Some("סבון 500 מל"));
+        let long = texts.get(3).unwrap();
+        assert_eq!(long.chars().count(), MatchTexts::MAX_CHARS + 1);
+        assert!(long.ends_with('…'));
+        assert_eq!(texts.get(4), None);
+        // Exactly the limit is kept whole.
+        let mut exact = MatchTexts::default();
+        exact.push(&"é".repeat(MatchTexts::MAX_CHARS));
+        assert_eq!(exact.get(0), Some("é".repeat(MatchTexts::MAX_CHARS).as_str()));
     }
 
     #[test]

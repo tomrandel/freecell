@@ -13,8 +13,21 @@ use super::*;
 
 use crate::chrome::sidebar::close_button;
 
+use freecell_core::find::MatchTexts;
+use gpui::{uniform_list, ScrollStrategy};
+use gpui_component::scroll::{Scrollbar, ScrollbarShow};
+
 /// The find/replace bar's two text fields' width (`ui_design.md §1`: ~220 px each).
 const FIND_FIELD_W: f32 = 220.0;
+/// The Find All list: the height of one row, how many rows are visible before the list scrolls,
+/// the width of the address column, and the room kept free on the right for the scrollbar.
+const FIND_LIST_ROW_H: f32 = 24.0;
+const FIND_LIST_MAX_ROWS: usize = 8;
+const FIND_LIST_ADDRESS_W: f32 = 84.0;
+const FIND_LIST_SCROLLBAR_W: f32 = 16.0;
+/// The tint under the pointer in the Find All list (the current match uses the completion
+/// list's highlight).
+const FIND_LIST_HOVER_BG: u32 = 0xF0F0F0;
 /// The match counter's min width so "3 of 12" ↔ "No results" doesn't jitter the trailing group.
 const FIND_COUNTER_MIN_W: f32 = 72.0;
 /// Muted counter text (`ui_design.md §1`: "No results" in a muted color).
@@ -142,6 +155,17 @@ impl ChromeView {
                     }))
                     .child(counter_text),
             )
+            .child(
+                Button::new("find-all")
+                    .label("Find All")
+                    .tooltip("List every match")
+                    .ghost()
+                    .small()
+                    .selected(self.find_all_open)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.toggle_find_all(window, cx);
+                    })),
+            )
             .child(div().flex_1())
             .child(
                 Button::new("find-replace")
@@ -176,7 +200,158 @@ impl ChromeView {
             )
     }
 
+    /// The **Find All** list, shown under the find bar while its button is on: one row per match —
+    /// the cell's address and its content — in sheet order. Clicking a row goes to that cell; the
+    /// current match is highlighted and kept in view. Only the visible rows are built, so a query
+    /// that matches most of a huge sheet costs the same as one that matches a handful.
+    pub(super) fn render_find_all_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let count = self.matches.len();
+        let rows = count.clamp(1, FIND_LIST_MAX_ROWS);
+        let body = if count == 0 {
+            let note = if self.find_input.read(cx).value().is_empty() {
+                "Type in the Find box to list every match"
+            } else {
+                "No results"
+            };
+            div()
+                .flex()
+                .items_center()
+                .h(px(FIND_LIST_ROW_H))
+                .px_2()
+                .text_size(px(13.0))
+                .text_color(rgb(FIND_COUNTER_MUTED))
+                .child(note)
+                .into_any_element()
+        } else {
+            uniform_list(
+                "find-all-rows",
+                count,
+                cx.processor(|this, range: std::ops::Range<usize>, _window, cx| {
+                    range
+                        .map(|index| this.render_find_all_row(index, cx))
+                        .collect::<Vec<_>>()
+                }),
+            )
+            .track_scroll(&self.find_list_scroll)
+            .size_full()
+            .into_any_element()
+        };
+        div()
+            .relative()
+            .flex_shrink_0()
+            .w_full()
+            .h(px(rows as f32 * FIND_LIST_ROW_H + 1.0))
+            .bg(rgb(ACTIVE_TAB_BG))
+            .border_b_1()
+            .border_color(rgb(HAIRLINE))
+            .debug_selector(|| "find-all-list".into())
+            .child(body)
+            .children((count > FIND_LIST_MAX_ROWS).then(|| {
+                Scrollbar::vertical(&self.find_list_scroll).scrollbar_show(ScrollbarShow::Always)
+            }))
+    }
+
+    /// One row of the Find All list: the address of match `index`, then its content.
+    fn render_find_all_row(&self, index: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let address = self
+            .matches
+            .get(index)
+            .map(|cell| cell.to_a1())
+            .unwrap_or_default();
+        let text = self.match_texts.get(index).unwrap_or_default().to_string();
+        div()
+            .id(("find-all-row", index))
+            .flex()
+            .items_center()
+            .gap_2()
+            .w_full()
+            .h(px(FIND_LIST_ROW_H))
+            .pl_2()
+            .pr(px(FIND_LIST_SCROLLBAR_W))
+            .text_size(px(13.0))
+            .text_color(rgb(TEXT))
+            .cursor_pointer()
+            .hover(|style| style.bg(rgb(FIND_LIST_HOVER_BG)))
+            .when(self.match_idx == Some(index), |row| {
+                row.bg(rgb(AUTOCOMPLETE_HL_BG))
+            })
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.go_to_match(index, window, cx);
+            }))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .w(px(FIND_LIST_ADDRESS_W))
+                    .text_color(rgb(MUTED_TEXT))
+                    .child(address),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(text))
+            .into_any_element()
+    }
+
     // ---- Find / replace behavior (`functional_spec.md §4`) --------------------------------
+
+    /// Show or hide the Find All list. Showing it asks the worker again, this time for the
+    /// matches together with their text; hiding it lets the text go.
+    pub fn toggle_find_all(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.find_all_open = !self.find_all_open;
+        self.match_texts = MatchTexts::default();
+        if self.find_all_open {
+            self.recompute_matches(cx);
+        }
+        cx.notify();
+    }
+
+    /// Whether the Find All list is switched on (tests).
+    pub fn find_all_is_open(&self) -> bool {
+        self.find_all_open
+    }
+
+    /// Make match `index` the current one (a click on its row in the Find All list): select the
+    /// cell and scroll the grid to it.
+    fn go_to_match(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index >= self.matches.len() {
+            return;
+        }
+        self.replaced_notice = None;
+        self.match_idx = Some(index);
+        self.select_current_match(window, cx);
+        // Hand the keyboard to the grid: after picking a row the next thing typed belongs to the
+        // cell it points at, not to the Find box (Ctrl+F goes back to the box).
+        self.grid.emit(ChromeGridRequest::FocusGrid, window, cx);
+        cx.notify();
+    }
+
+    /// A find reply arrived: take the new match set (and, for a Find All reply, the text of each
+    /// match), make the first match at or after the selection the current one and go to it.
+    pub(super) fn apply_find_results(
+        &mut self,
+        matches: Vec<CellRef>,
+        texts: MatchTexts,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.matches = matches;
+        // Texts only ever belong to the match set they arrived with; a reply that carries none
+        // (or one that arrives after the list was closed) leaves the list without text.
+        self.match_texts = if self.find_all_open {
+            texts
+        } else {
+            MatchTexts::default()
+        };
+        self.match_idx = self.first_match_from_selection();
+        self.select_current_match(window, cx);
+        self.keep_current_match_in_list();
+        cx.notify();
+    }
+
+    /// Scroll the Find All list so the current match's row is visible.
+    fn keep_current_match_in_list(&self) {
+        if let (true, Some(index)) = (self.find_all_open, self.match_idx) {
+            self.find_list_scroll
+                .scroll_to_item(index, ScrollStrategy::Nearest);
+        }
+    }
 
     /// Toggle the find bar open/closed (the action-row search button, which renders as a toggle).
     /// The ⌘F shortcut deliberately does **not** go through here — see [`show_find`](Self::show_find)
@@ -254,6 +429,7 @@ impl ChromeView {
         }
         self.find_open = false;
         self.matches.clear();
+        self.match_texts = MatchTexts::default();
         self.match_idx = None;
         self.replaced_notice = None;
         self.pending_replace_all = false;
@@ -277,15 +453,26 @@ impl ChromeView {
         let query = self.find_query(cx);
         if query.is_empty() {
             self.matches.clear();
+            self.match_texts = MatchTexts::default();
             self.match_idx = None;
             cx.notify();
             return;
         }
-        self.client.send(Command::Find {
-            sheet: self.active_sheet,
-            query,
-            match_case: self.match_case,
-            whole_cell: self.whole_cell,
+        // With the Find All list showing, ask for the text of the matches too.
+        self.client.send(if self.find_all_open {
+            Command::FindAll {
+                sheet: self.active_sheet,
+                query,
+                match_case: self.match_case,
+                whole_cell: self.whole_cell,
+            }
+        } else {
+            Command::Find {
+                sheet: self.active_sheet,
+                query,
+                match_case: self.match_case,
+                whole_cell: self.whole_cell,
+            }
         });
     }
 
@@ -298,6 +485,7 @@ impl ChromeView {
         }
         self.match_idx = None;
         self.matches.clear();
+        self.match_texts = MatchTexts::default();
         self.replaced_notice = None;
         self.recompute_matches(cx);
     }
@@ -332,6 +520,7 @@ impl ChromeView {
         let i = self.match_idx.map(|i| (i + 1) % n).unwrap_or(0);
         self.match_idx = Some(i);
         self.select_current_match(window, cx);
+        self.keep_current_match_in_list();
         cx.notify();
     }
 
@@ -345,6 +534,7 @@ impl ChromeView {
         let i = self.match_idx.map(|i| (i + n - 1) % n).unwrap_or(n - 1);
         self.match_idx = Some(i);
         self.select_current_match(window, cx);
+        self.keep_current_match_in_list();
         cx.notify();
     }
 
@@ -779,6 +969,57 @@ mod tests {
             .take_commands()
             .iter()
             .any(|c| matches!(c, Command::ReplaceOne { .. })));
+    }
+
+    #[gpui::test]
+    fn find_all_asks_for_texts_lists_them_and_jumps_on_click(cx: &mut TestAppContext) {
+        let h = one_sheet(cx);
+        upd(&h, cx, |c, window, cx| {
+            c.toggle_find(window, cx);
+            c.test_find_type("x", window, cx);
+        });
+        h.client.take_commands();
+        // Switching the list on asks again, this time for the matches with their text.
+        upd(&h, cx, |c, window, cx| c.toggle_find_all(window, cx));
+        assert!(upd(&h, cx, |c, _w, _cx| c.find_all_is_open()));
+        let cmds = h.client.take_commands();
+        assert!(
+            matches!(cmds.as_slice(), [Command::FindAll { query, .. }] if query == "x"),
+            "got {cmds:?}"
+        );
+        let mut texts = MatchTexts::default();
+        texts.push("x1");
+        texts.push("x2");
+        upd(&h, cx, |c, window, cx| {
+            c.on_worker_event(
+                WorkerEvent::FindAllResults {
+                    matches: vec![cell(0, 0), cell(4, 1)],
+                    texts,
+                },
+                window,
+                cx,
+            )
+        });
+        assert_eq!(upd(&h, cx, |c, _w, _cx| c.matches.len()), 2);
+        assert_eq!(
+            upd(&h, cx, |c, _w, _cx| c.match_texts.get(1).map(str::to_string)),
+            Some("x2".to_string())
+        );
+        // A click on the second row makes it the current match and goes to its cell.
+        h.grid_requests.borrow_mut().clear();
+        upd(&h, cx, |c, window, cx| c.go_to_match(1, window, cx));
+        assert_eq!(upd(&h, cx, |c, _w, _cx| c.match_idx), Some(1));
+        assert!(h
+            .grid_requests
+            .borrow()
+            .iter()
+            .any(|r| matches!(r, ChromeGridRequest::SelectAndReveal(c) if *c == cell(4, 1))));
+        // Switching the list off lets the texts go; typing then sends the plain find again.
+        upd(&h, cx, |c, window, cx| c.toggle_find_all(window, cx));
+        assert!(upd(&h, cx, |c, _w, _cx| c.match_texts.is_empty()));
+        h.client.take_commands();
+        upd(&h, cx, |c, window, cx| c.test_find_type("xy", window, cx));
+        assert_eq!(find_cmds(&h.client).len(), 1);
     }
 
     #[gpui::test]

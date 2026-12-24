@@ -469,6 +469,15 @@ pub enum Command {
         match_case: bool,
         whole_cell: bool,
     },
+    /// [`Find`](Self::Find) for the **Find All** list: the same scan, replying with
+    /// [`WorkerEvent::FindAllResults`] — the matches plus the text of each one, so the list can
+    /// show every match's content without asking for the cells one by one.
+    FindAll {
+        sheet: SheetId,
+        query: String,
+        match_case: bool,
+        whole_cell: bool,
+    },
     /// Replace the match in a single cell (`functional_spec.md §4.4`): the **worker** re-reads the
     /// cell's raw content and applies the replacement (substring, or whole content if `whole_cell`),
     /// then commits it via the normal edit path — recomputing the replacement worker-side (from fresh
@@ -719,6 +728,12 @@ pub enum WorkerEvent {
     /// The UI stores these, selects + reveals the current one, and drives the "N of M" counter
     /// (`functional_spec.md §4.3`).
     FindResults { matches: Vec<CellRef> },
+    /// Reply to [`Command::FindAll`]: the matches as in [`FindResults`](Self::FindResults), plus
+    /// `texts` — the content of each match, entry `i` belonging to `matches[i]`.
+    FindAllResults {
+        matches: Vec<CellRef>,
+        texts: freecell_core::find::MatchTexts,
+    },
     /// Reply to [`Command::ReplaceOne`] / [`Command::ReplaceAll`]: how many cells were changed
     /// (`functional_spec.md §4.4` — "Replaced 7"; `0` when nothing matched).
     ReplacedCount { n: usize },

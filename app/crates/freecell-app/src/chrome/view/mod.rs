@@ -336,6 +336,14 @@ pub struct ChromeView {
     /// The index into [`matches`](Self::matches) of the current match, or `None` when there are no
     /// matches. Drives the "N of M" counter + which cell is selected/revealed.
     match_idx: Option<usize>,
+    /// Whether the **Find All** list is shown under the find bar: every match with its address and
+    /// content, click to jump. Remembered while the window is open.
+    find_all_open: bool,
+    /// The content of each match for the Find All list (entry `i` belongs to `matches[i]`); empty
+    /// while the list is closed — the worker only sends texts when asked with `Command::FindAll`.
+    match_texts: freecell_core::find::MatchTexts,
+    /// Scroll position of the Find All list (also used to keep the current match in view).
+    find_list_scroll: gpui::UniformListScrollHandle,
     /// Set while a `ReplaceAll` reply is awaited, so its `ReplacedCount` shows the "Replaced N"
     /// notice (a single `ReplaceOne`'s count is not surfaced — `functional_spec.md §4.4`).
     pending_replace_all: bool,
@@ -549,6 +557,9 @@ impl ChromeView {
             whole_cell: false,
             matches: Vec::new(),
             match_idx: None,
+            find_all_open: false,
+            match_texts: Default::default(),
+            find_list_scroll: gpui::UniformListScrollHandle::new(),
             pending_replace_all: false,
             replaced_notice: None,
             selection_stats: None,

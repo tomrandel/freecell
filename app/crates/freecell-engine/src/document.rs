@@ -1336,6 +1336,20 @@ impl WorkbookDocument {
         Ok(matches)
     }
 
+    /// The text of each of `matches` for the Find All list (`Command::FindAll`): the cell's raw
+    /// content — what [`find_matches`](Self::find_matches) matched — in the same order.
+    pub(crate) fn match_texts(
+        &self,
+        sheet_idx: u32,
+        matches: &[CellRef],
+    ) -> freecell_core::find::MatchTexts {
+        let mut texts = freecell_core::find::MatchTexts::with_capacity(matches.len());
+        for cell in matches {
+            texts.push(&self.cell_content(sheet_idx, *cell).unwrap_or_default());
+        }
+        texts
+    }
+
     /// Aggregate statistics for `range ∩ the sheet's populated cells` (`Command::SelectionStats`,
     /// `functional_spec.md §1`; the status-bar readout).
     ///

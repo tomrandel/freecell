@@ -543,7 +543,10 @@ impl Worker {
         // (`ReplaceOne`/`ReplaceAll`) mutate one-by-one after the edit batch, each carrying its own
         // eval + publish + undo touch entry (like clipboard ops), so the undo/touch stacks stay
         // aligned (`functional_spec.md §4`).
-        let mut find_ops: Vec<(SheetId, String, bool, bool)> = Vec::new();
+        // Only the newest find of a batch is run: every reply replaces the match set of the one
+        // before it, so scanning a big sheet for a query the user has already typed past is wasted
+        // work. The last field says whether the reply also carries each match's text (Find All).
+        let mut find_op: Option<(SheetId, String, bool, bool, bool)> = None;
         let mut replace_ops: Vec<Command> = Vec::new();
         // Wrap-driven auto-grow (`Command::AutoGrowRowHeights`): a cache-only geometry update
         // applied after the edit batch (so it sees the batch's fresh IronCalc row heights as its
@@ -595,7 +598,13 @@ impl Worker {
                     query,
                     match_case,
                     whole_cell,
-                } => find_ops.push((sheet, query, match_case, whole_cell)),
+                } => find_op = Some((sheet, query, match_case, whole_cell, false)),
+                Command::FindAll {
+                    sheet,
+                    query,
+                    match_case,
+                    whole_cell,
+                } => find_op = Some((sheet, query, match_case, whole_cell, true)),
                 replace @ (Command::ReplaceOne { .. } | Command::ReplaceAll { .. }) => {
                     replace_ops.push(replace)
                 }
@@ -777,15 +786,30 @@ impl Worker {
 
         // Find scans are pure reads (no eval/publish) — run them last so they observe every mutation
         // in this batch.
-        for (sheet, query, match_case, whole_cell) in find_ops {
-            let matches = match self.resolve(sheet) {
+        if let Some((sheet, query, match_case, whole_cell, with_texts)) = find_op {
+            let started = std::time::Instant::now();
+            let idx = self.resolve(sheet);
+            let matches = match idx {
                 Some(idx) => self
                     .doc
                     .find_matches(idx, &query, match_case, whole_cell)
                     .unwrap_or_default(),
                 None => Vec::new(),
             };
-            self.emit(WorkerEvent::FindResults { matches });
+            let texts = match idx {
+                Some(idx) if with_texts => Some(self.doc.match_texts(idx, &matches)),
+                _ => with_texts.then(freecell_core::find::MatchTexts::default),
+            };
+            tracing::debug!(
+                matches = matches.len(),
+                with_texts,
+                find_us = started.elapsed().as_micros() as u64,
+                "find scan"
+            );
+            match texts {
+                Some(texts) => self.emit(WorkerEvent::FindAllResults { matches, texts }),
+                None => self.emit(WorkerEvent::FindResults { matches }),
+            }
         }
 
         for (sheet, cell, req_id) in reads {
@@ -3546,6 +3570,75 @@ mod tests {
         assert_eq!(matches, vec![CellRef::new(0, 0), CellRef::new(1, 1)]);
         // A find is a read — it publishes nothing.
         assert!(!events.iter().any(|e| matches!(e, WorkerEvent::Published)));
+    }
+
+    #[test]
+    fn find_all_command_replies_matches_with_their_text() {
+        let (mut worker, rx) = test_worker();
+        let sheet = sheet0(&worker);
+        worker.process_batch(vec![
+            set_input(sheet, 0, 0, "apple"),     // A1
+            set_input(sheet, 1, 1, "APPLE pie"), // B2
+            set_input(sheet, 2, 0, "grape"),     // A3 (no match)
+            set_input(sheet, 3, 2, "=A1&\"apple\""), // C4: matched by its formula text
+        ]);
+        let _ = drain_events(&rx);
+
+        worker.process_batch(vec![Command::FindAll {
+            sheet,
+            query: "apple".to_string(),
+            match_case: false,
+            whole_cell: false,
+        }]);
+        let events = drain_events(&rx);
+        let (matches, texts) = events
+            .iter()
+            .find_map(|e| match e {
+                WorkerEvent::FindAllResults { matches, texts } => {
+                    Some((matches.clone(), texts.clone()))
+                }
+                _ => None,
+            })
+            .expect("a FindAll batch replies FindAllResults");
+        assert_eq!(
+            matches,
+            vec![CellRef::new(0, 0), CellRef::new(1, 1), CellRef::new(3, 2)]
+        );
+        assert_eq!(texts.len(), 3);
+        assert_eq!(texts.get(0), Some("apple"));
+        assert_eq!(texts.get(1), Some("APPLE pie"));
+        assert_eq!(texts.get(2), Some("=A1&\"apple\""));
+        // Its plain twin is not sent as well, and a find publishes nothing.
+        assert!(!events
+            .iter()
+            .any(|e| matches!(e, WorkerEvent::FindResults { .. } | WorkerEvent::Published)));
+    }
+
+    #[test]
+    fn only_the_newest_find_of_a_batch_is_answered() {
+        let (mut worker, rx) = test_worker();
+        let sheet = sheet0(&worker);
+        worker.process_batch(vec![
+            set_input(sheet, 0, 0, "apple"),
+            set_input(sheet, 1, 0, "grape"),
+        ]);
+        let _ = drain_events(&rx);
+
+        let find = |query: &str| Command::Find {
+            sheet,
+            query: query.to_string(),
+            match_case: false,
+            whole_cell: false,
+        };
+        worker.process_batch(vec![find("a"), find("ap"), find("gra")]);
+        let replies: Vec<Vec<CellRef>> = drain_events(&rx)
+            .iter()
+            .filter_map(|e| match e {
+                WorkerEvent::FindResults { matches } => Some(matches.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(replies, vec![vec![CellRef::new(1, 0)]]);
     }
 
     #[test]

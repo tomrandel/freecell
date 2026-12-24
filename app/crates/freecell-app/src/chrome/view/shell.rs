@@ -165,10 +165,10 @@ impl ChromeView {
             }
             // Only honor results while the bar is open (a late reply after close is dropped).
             WorkerEvent::FindResults { matches } if self.find_open => {
-                self.matches = matches;
-                self.match_idx = self.first_match_from_selection();
-                self.select_current_match(window, cx);
-                cx.notify();
+                self.apply_find_results(matches, Default::default(), window, cx);
+            }
+            WorkerEvent::FindAllResults { matches, texts } if self.find_open => {
+                self.apply_find_results(matches, texts, window, cx);
             }
             WorkerEvent::ReplacedCount { n } => {
                 if self.pending_replace_all {
@@ -494,6 +494,10 @@ impl Render for ChromeView {
             // The find/replace bar sits directly below the data row and above the grid, pushing the
             // grid down when open (`functional_spec.md §4.1`, `ui_design.md §1`).
             .children(self.find_open.then(|| self.render_find_bar(cx)))
+            // The Find All list, when switched on, sits under the find bar.
+            .children(
+                (self.find_open && self.find_all_open).then(|| self.render_find_all_list(cx)),
+            )
             // The grid body fills the space between the data row and the tab bar
             // (`ui_design.md §3`: action → data → grid → tabs).
             .when_some(self.body.clone(), |d, body| {

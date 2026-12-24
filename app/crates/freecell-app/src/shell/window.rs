@@ -685,6 +685,7 @@ impl WorkbookWindow {
             | WorkerEvent::EvalStarted
             | WorkerEvent::EvalFinished
             | WorkerEvent::FindResults { .. }
+            | WorkerEvent::FindAllResults { .. }
             | WorkerEvent::ReplacedCount { .. }
             | WorkerEvent::SelectionStats { .. } => {
                 // Data-row content reply + evaluating-spinner drive + find/replace results + the
