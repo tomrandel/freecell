@@ -15,6 +15,7 @@ pub mod axis;
 pub mod bidi;
 pub mod border;
 pub mod cache;
+pub mod codes;
 pub mod color;
 pub mod cond_fmt;
 pub mod data_row;

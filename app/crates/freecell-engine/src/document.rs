@@ -372,8 +372,15 @@ impl WorkbookDocument {
                     ));
                 }
                 if !field.is_empty() {
+                    // A code in the file (`0042`, a 13-digit barcode) is kept as written, as a
+                    // typed one is (`freecell_core::codes`); a fresh sheet is all General cells.
+                    let input = if freecell_core::codes::is_typed_code(field) {
+                        freecell_core::codes::as_literal(field)
+                    } else {
+                        field.to_string()
+                    };
                     model
-                        .set_user_input(0, (r + 1) as i32, (c + 1) as i32, field.to_string())
+                        .set_user_input(0, (r + 1) as i32, (c + 1) as i32, input)
                         .map_err(LoadError::Corrupt)?;
                 }
             }
@@ -657,7 +664,70 @@ impl WorkbookDocument {
     ) -> Result<(), String> {
         crate::instrument::record_engine_call();
         let (row, col) = to_engine_coords(cell);
+        // A typed code (`0042`, a 13-digit barcode) is kept as typed, not turned into a number
+        // that drops its zeros or its last digits (`freecell_core::codes`).
+        if freecell_core::codes::is_typed_code(input)
+            && self.reads_digits_as_a_number(sheet_idx, row, col)
+        {
+            let literal = freecell_core::codes::as_literal(input);
+            return self.model.set_user_input(sheet_idx, row, col, &literal);
+        }
         self.model.set_user_input(sheet_idx, row, col, input)
+    }
+
+    /// Whether digits typed into this cell would be read as a number and shown the General way:
+    /// its number format is General. A Text cell keeps what is typed already, and under any other
+    /// number format (currency, `0000`, a date) the person has said how the number is to look.
+    fn reads_digits_as_a_number(&self, sheet_idx: u32, row: i32, col: i32) -> bool {
+        self.model
+            .get_model()
+            .get_style_for_cell(sheet_idx, row, col)
+            .map(|style| style.num_fmt.eq_ignore_ascii_case("general"))
+            .unwrap_or(false)
+    }
+
+    /// `text` — a tab-separated block about to be pasted at `anchor` — with every typed code
+    /// ([`freecell_core::codes`]) that would land in a General cell put behind an apostrophe, so a
+    /// pasted column of barcodes keeps its zeros and its digits as a typed one does. `None` when
+    /// there is nothing to change, and when the block uses quoted fields (those are left to the
+    /// engine's reader as they are). Rows are counted as that reader counts them: an empty line is
+    /// not a row.
+    fn tsv_with_codes_kept(&self, dest_idx: u32, anchor: CellRef, text: &str) -> Option<String> {
+        if text.contains('"') {
+            return None;
+        }
+        let mut kept = String::with_capacity(text.len() + 16);
+        let mut changed = false;
+        let mut row_offset = 0u32;
+        for line in text.split_inclusive('\n') {
+            let body = line.trim_end_matches(['\n', '\r']);
+            if body.is_empty() {
+                kept.push_str(line);
+                continue;
+            }
+            for (col_offset, field) in body.split('\t').enumerate() {
+                if col_offset > 0 {
+                    kept.push('\t');
+                }
+                if freecell_core::codes::is_typed_code(field) {
+                    let target = CellRef::new(
+                        anchor.row.saturating_add(row_offset),
+                        anchor
+                            .col
+                            .saturating_add(u32::try_from(col_offset).unwrap_or(u32::MAX)),
+                    );
+                    let (row, col) = to_engine_coords(target);
+                    if self.reads_digits_as_a_number(dest_idx, row, col) {
+                        kept.push('\'');
+                        changed = true;
+                    }
+                }
+                kept.push_str(field);
+            }
+            kept.push_str(&line[body.len()..]);
+            row_offset = row_offset.saturating_add(1);
+        }
+        changed.then_some(kept)
     }
 
     /// Clears a range's **contents only** (keeps styles) — `ClearCells`. One undoable engine
@@ -1910,7 +1980,10 @@ impl WorkbookDocument {
             height: 1,
         };
         crate::instrument::record_engine_call();
-        self.model.paste_csv_string(&area, text)
+        match self.tsv_with_codes_kept(dest_idx, anchor, text) {
+            Some(kept) => self.model.paste_csv_string(&area, &kept),
+            None => self.model.paste_csv_string(&area, text),
+        }
     }
 
     /// Paste the copied **computed values** (Paste Values, ⌘⇧V — `functional_spec.md §5`) at
@@ -2893,6 +2966,56 @@ mod tests {
     }
 
     #[test]
+    fn typed_and_pasted_codes_are_kept_as_typed() {
+        let mut doc = WorkbookDocument::new_empty().unwrap();
+        let at = CellRef::new;
+        // Column A, General cells: codes stay text, ordinary numbers stay numbers.
+        let typed = ["0042", "7290002278429", "12345678901234567890", "42", "12345678901"];
+        for (row, input) in typed.iter().enumerate() {
+            doc.set_cell_input(0, at(row as u32, 0), input).unwrap();
+        }
+        // Column B: a Text cell (keeps the code with no apostrophe) and a cell with a number
+        // format of its own (the person asked for a number there).
+        for (row, format) in [(0, "@"), (1, "0000")] {
+            doc.user_model_mut()
+                .update_range_style(&area_of(0, CellRange::single(at(row, 1))), "num_fmt", format)
+                .unwrap();
+            doc.set_cell_input(0, at(row, 1), "0042").unwrap();
+        }
+        // Columns D–E: a pasted block, with an empty line the reader skips.
+        doc.paste_tsv(0, at(0, 3), "0042\t7\r\n\r\n7290002278429\tabc\r\n")
+            .unwrap();
+        doc.evaluate();
+
+        let shown = |row: u32, col: u32| doc.formatted_value(0, at(row, col)).unwrap();
+        let kind = |row: u32, col: u32| doc.published_style(0, at(row, col)).unwrap().0;
+        for (row, code) in typed.iter().take(3).enumerate() {
+            assert_eq!(shown(row as u32, 0), *code);
+            assert_eq!(kind(row as u32, 0), CellKind::Text, "{code}");
+        }
+        assert_eq!(shown(3, 0), "42");
+        assert_eq!(kind(3, 0), CellKind::Number);
+        assert_eq!(kind(4, 0), CellKind::Number, "eleven digits are a number");
+
+        assert_eq!(shown(0, 1), "0042");
+        assert_eq!(kind(0, 1), CellKind::Text);
+        assert_eq!(
+            doc.cell_content(0, at(0, 1)).unwrap(),
+            "0042",
+            "a Text cell gets no apostrophe"
+        );
+        assert_eq!(kind(1, 1), CellKind::Number, "a number format of its own");
+
+        assert_eq!(shown(0, 3), "0042");
+        assert_eq!(kind(0, 3), CellKind::Text);
+        assert_eq!(shown(0, 4), "7");
+        assert_eq!(kind(0, 4), CellKind::Number);
+        assert_eq!(shown(1, 3), "7290002278429");
+        assert_eq!(kind(1, 3), CellKind::Text);
+        assert_eq!(shown(1, 4), "abc");
+    }
+
+    #[test]
     fn published_style_resolves_format_and_explicit_colors() {
         let mut doc = WorkbookDocument::new_empty().unwrap();
         let a1 = CellRef::new(0, 0);
@@ -3214,7 +3337,7 @@ mod tests {
             (0, 0, "branch"), // one string in several cells
             (1, 0, "branch"),
             (2, 0, "Branch"),
-            (0, 1, "007"),  // a number
+            (0, 1, "700"),  // a number
             (1, 1, "'007"), // text with a quote prefix
             (2, 1, "7"),
             (0, 2, "=A1&\"7\""), // a formula: matched by its text
