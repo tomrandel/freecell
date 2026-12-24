@@ -190,8 +190,15 @@ pub struct WorkbookWindow {
     /// without charts, `crate::chart::CHARTS_SHOWN`), so each chart is asked about once.
     charts_told: HashSet<ChartId>,
 
+    /// A dialog is up and has been given the keyboard (the window's own focus handle is focused,
+    /// not the grid) — so the grid gets the keyboard back once, when the dialog goes away.
+    modal_holds_keys: bool,
+
     /// Keeps the worker→UI event task alive for the window's lifetime.
     _event_task: gpui::Task<()>,
+    /// Keeps the dialog's keystroke interceptor registered for the window's lifetime
+    /// ([`Self::intercept_key_for_modal`]).
+    _modal_keys: gpui::Subscription,
 }
 
 impl WorkbookWindow {
@@ -345,6 +352,22 @@ impl WorkbookWindow {
             title_uses_suffix(),
         ));
 
+        // A dialog owns the keyboard while it is up. Keystroke interceptors are app-wide and run
+        // before any key binding, so this one answers only for its own window.
+        let own_window = window.window_handle();
+        let weak = cx.weak_entity();
+        let modal_keys = cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle() != own_window {
+                return;
+            }
+            let Some(this) = weak.upgrade() else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                this.intercept_key_for_modal(&event.keystroke, window, cx)
+            });
+        });
+
         Self {
             key,
             client,
@@ -372,7 +395,76 @@ impl WorkbookWindow {
             installed_chart_sheets: Vec::new(),
             known_authored_charts: HashSet::new(),
             charts_told: HashSet::new(),
+            modal_holds_keys: false,
             _event_task: event_task,
+            _modal_keys: modal_keys,
+        }
+    }
+
+    /// A keystroke arrived while this window may be showing a dialog. With a dialog up, nothing
+    /// typed may reach the workbook behind it: before this, the grid kept the keyboard, so typing
+    /// on after a failed save overwrote cells through the "Couldn't save" dialog. Every key is
+    /// swallowed here, and two of them answer the dialog:
+    ///
+    /// - **Esc** is the safe button of every dialog (OK / Cancel / Keep) — [`Self::dismiss_modal`].
+    /// - **Enter** is the highlighted button where that one changes nothing in the workbook: OK on
+    ///   a report, Keep on the charts notice, Save on the unsaved-changes prompt. The merge confirm
+    ///   and "Close Without Saving" discard data, so Enter does not press those.
+    ///
+    /// Keys held with Alt pass through: they are the system's (Alt+F4 still closes the window).
+    fn intercept_key_for_modal(
+        &mut self,
+        keystroke: &gpui::Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (is_notice, is_save_prompt) = match &self.modal {
+            None => return,
+            Some(modal) => (
+                matches!(
+                    modal,
+                    ActiveModal::Error { .. } | ActiveModal::Charts { .. }
+                ),
+                matches!(modal, ActiveModal::UnsavedChanges) && !self.worker_lost,
+            ),
+        };
+        let held = keystroke.modifiers;
+        if held.alt {
+            return;
+        }
+        cx.stop_propagation();
+        if held.control || held.platform {
+            return;
+        }
+        match keystroke.key.as_str() {
+            "escape" => self.dismiss_modal(window, cx),
+            "enter" if is_notice => self.dismiss_modal(window, cx),
+            "enter" if is_save_prompt => self.modal_save(window, cx),
+            _ => {}
+        }
+    }
+
+    /// Hands the keyboard to an open dialog and back (called from `render`, so it follows every
+    /// way a dialog can appear or go away). While a dialog is up the window's own focus handle
+    /// holds the focus: the grid — and an in-cell editor, which takes typed text through its input
+    /// handler, past any key listener — is then no longer on the path of a key at all. When the
+    /// dialog goes away the grid gets the keyboard back. Both moves are deferred: focusing the grid
+    /// from inside a frame that is being built would re-enter it.
+    fn move_keys_for_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modal.is_some() {
+            self.modal_holds_keys = true;
+            if !self.focus_handle.is_focused(window) {
+                let handle = self.focus_handle.clone();
+                window.defer(cx, move |window, cx| window.focus(&handle, cx));
+            }
+        } else if self.modal_holds_keys {
+            self.modal_holds_keys = false;
+            let grid = self.grid.downgrade();
+            window.defer(cx, move |window, cx| {
+                if let Some(grid) = grid.upgrade() {
+                    grid.update(cx, |g, cx| g.focus_self(window, cx));
+                }
+            });
         }
     }
 
@@ -1656,7 +1748,8 @@ impl Focusable for WorkbookWindow {
 }
 
 impl Render for WorkbookWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.move_keys_for_modal(window, cx);
         div()
             .id("workbook-window")
             .track_focus(&self.focus_handle)
