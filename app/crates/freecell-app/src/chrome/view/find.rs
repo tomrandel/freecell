@@ -271,7 +271,10 @@ impl ChromeView {
             .get(index)
             .map(|cell| cell.to_a1())
             .unwrap_or_default();
-        let text = self.match_texts.get(index).unwrap_or_default().to_string();
+        // Right-to-left text gets its direction marks, as in the grid's cells.
+        let text =
+            freecell_core::bidi::for_display(self.match_texts.get(index).unwrap_or_default())
+                .into_owned();
         div()
             .id(("find-all-row", index))
             .flex()

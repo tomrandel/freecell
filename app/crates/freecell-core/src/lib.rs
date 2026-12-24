@@ -12,6 +12,7 @@
 //! (`architecture.md §1, §3`; enforced by `tests/dependency_rule.rs`).
 
 pub mod axis;
+pub mod bidi;
 pub mod border;
 pub mod cache;
 pub mod color;

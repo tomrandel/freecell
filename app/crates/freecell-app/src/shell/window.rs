@@ -421,8 +421,21 @@ impl WorkbookWindow {
         }
         self.report_worker_exit(cx);
 
+        // A failed load ends the worker too (it reports `LoadFailed`, then returns). That window
+        // already shows "Couldn't open the workbook" and closes on OK: it gets neither the red
+        // "engine stopped" bar nor the generic notice below — there was never a document here
+        // whose changes could be lost, and the bar read as a second, unrelated failure.
+        let load_failure_reported = matches!(
+            self.modal,
+            Some(ActiveModal::Error {
+                close_window_on_dismiss: true,
+                ..
+            })
+        );
         self.worker_lost = true;
-        self.degraded = Some("the calculation engine stopped".to_string());
+        if !load_failure_reported {
+            self.degraded = Some("the calculation engine stopped".to_string());
+        }
         self.chrome.update(cx, |c, cx| c.set_degraded(true, cx));
         // Everything that was waiting on a worker reply is abandoned HERE, unconditionally. The
         // refusals on `save` / `send_save` / `export_csv` only guard the *entry* to a new request;
@@ -441,14 +454,7 @@ impl WorkbookWindow {
         // is finished. Anything else (an unsaved-changes prompt, a merge confirm) is replaced: it
         // is offering choices that can no longer be carried out, and this notice fires exactly once
         // with no re-arm, so a suppressed report would never be shown at all.
-        let keep_terminal_report = matches!(
-            self.modal,
-            Some(ActiveModal::Error {
-                close_window_on_dismiss: true,
-                ..
-            })
-        );
-        if !keep_terminal_report {
+        if !load_failure_reported {
             self.modal = Some(ActiveModal::Error {
                 title: "The calculation engine stopped".into(),
                 detail: "This window can't be edited or saved any more. Its unsaved changes are \
@@ -773,7 +779,7 @@ impl WorkbookWindow {
                     FreeCellApp::note_prompt_cancelled(cx);
                     self.modal = Some(ActiveModal::Error {
                         title: "Couldn't save the workbook".into(),
-                        detail: error.to_string(),
+                        detail: save_error_detail(error.to_string()),
                         close_window_on_dismiss: false,
                     });
                     cx.notify();
@@ -1891,6 +1897,24 @@ fn title_uses_suffix() -> bool {
 /// "always suffix" contract is directly unit-tested.
 fn titlebar_title_text(name: &str, dirty: bool) -> String {
     lifecycle::window_title(name, dirty, /* use_edited_suffix = */ true)
+}
+
+/// The text of the save-error dialog. The two everyday reasons a save fails on Windows — the
+/// file is read-only, or another program (Excel) has it open — arrive as "Access is denied"
+/// (os error 5) or a sharing/lock violation (32, 33), which tells the person nothing about what
+/// to do. Those get a sentence that does; every other error is shown as the engine reports it.
+fn save_error_detail(reported: String) -> String {
+    let blocked = ["(os error 5)", "(os error 32)", "(os error 33)"]
+        .iter()
+        .any(|code| reported.contains(code));
+    if cfg!(windows) && blocked {
+        "The file could not be written: it is read-only, or it is open in another program \
+         (Excel, for example). Close it there and save again, or keep your changes in a new \
+         file with Save As (Ctrl+Shift+S). Nothing was lost — the workbook is still open here."
+            .to_string()
+    } else {
+        reported
+    }
 }
 
 /// A small modal card: title, body text, and a right-aligned button row.

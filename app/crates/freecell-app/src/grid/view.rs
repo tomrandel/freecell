@@ -3535,7 +3535,7 @@ impl GridView {
                 {
                     let align = attr_style
                         .and_then(|s| s.h_align)
-                        .unwrap_or_else(|| kind.default_align());
+                        .unwrap_or_else(|| freecell_core::bidi::default_align(kind, &text));
                     let font_px = attr_style.map(font_px_of).unwrap_or(CELL_FONT_PX);
                     if layout::text_overflows_column(&text, font_px, w, CELL_H_PAD) {
                         let span = layout::spill_span(
@@ -5401,10 +5401,11 @@ fn cell_element(
     }
 
     // Explicit alignment wins; otherwise fall back to the cell's type-aware default
-    // (numbers/dates right, booleans/errors center, text left — `architecture.md §1.3`).
+    // (numbers/dates right, booleans/errors center, text left — `architecture.md §1.3`), with
+    // text that reads right to left (Hebrew, Arabic) at the right edge of its cell.
     el = match style
         .and_then(|s| s.h_align)
-        .unwrap_or_else(|| kind.default_align())
+        .unwrap_or_else(|| freecell_core::bidi::default_align(kind, &text))
     {
         Align::Left => el.justify_start(),
         Align::Center => el.justify_center(),
@@ -5460,16 +5461,28 @@ fn cell_element(
         // a manually-shrunk row).
         let h_align = style
             .and_then(|s| s.h_align)
-            .unwrap_or_else(|| kind.default_align());
+            .unwrap_or_else(|| freecell_core::bidi::default_align(kind, &text));
         let content = div().w_full().whitespace_normal();
         let content = match h_align {
             Align::Left => content.text_left(),
             Align::Center => content.text_center(),
             Align::Right => content.text_right(),
         };
-        el.child(content.child(text)).into_any_element()
+        el.child(content.child(shaped_text(text)))
+            .into_any_element()
     } else {
-        el.child(text).into_any_element()
+        el.child(shaped_text(text)).into_any_element()
+    }
+}
+
+/// A cell's text as it is handed to the text shaper: right-to-left text gets its direction
+/// marks ([`freecell_core::bidi::for_display`]) so that a leading number or closing punctuation
+/// lands on the side a right-to-left reader expects; every other text passes through untouched.
+fn shaped_text(text: String) -> String {
+    if freecell_core::bidi::reads_right_to_left(&text) {
+        freecell_core::bidi::for_display(&text).into_owned()
+    } else {
+        text
     }
 }
 
@@ -5559,7 +5572,7 @@ fn spill_element(
     if let Some(name) = font_family {
         el = el.font_family(name);
     }
-    el.child(text).into_any_element()
+    el.child(shaped_text(text)).into_any_element()
 }
 
 /// Builds one header label cell (`selected` gives the darker tint).
