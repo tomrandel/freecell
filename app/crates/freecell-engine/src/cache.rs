@@ -489,6 +489,9 @@ pub(crate) fn build_sheet_cache(
     // resolved on its own, as before.
     let mut by_style_index: std::collections::HashMap<i32, RenderStyle> =
         std::collections::HashMap::new();
+    // The cells that get an entry, handed to the builder in one go after the loop (the rows come
+    // in no particular order; see `SheetCacheBuilder::set_cell_styles`).
+    let mut cell_styles: Vec<((u32, u32), freecell_core::cache::StyleId)> = Vec::new();
     for (row_1, cols) in &ws.sheet_data {
         let row0 = (*row_1 - 1) as u32;
         for (col_1, engine_cell) in cols {
@@ -499,7 +502,7 @@ pub(crate) fn build_sheet_cache(
                 if let Some(rs) = by_style_index.get(&style_index) {
                     let on_band = band_rows.contains(&row0) || band_cols.contains(&col0);
                     if *rs != RenderStyle::default() || on_band {
-                        builder.push_cell_style(row0, col0, *rs);
+                        cell_styles.push(((row0, col0), builder.intern_style(*rs)));
                     }
                     continue;
                 }
@@ -532,11 +535,12 @@ pub(crate) fn build_sheet_cache(
                 }
                 let on_band = band_rows.contains(&row0) || band_cols.contains(&col0);
                 if rs != RenderStyle::default() || on_band {
-                    builder.push_cell_style(row0, col0, rs);
+                    cell_styles.push(((row0, col0), builder.intern_style(rs)));
                 }
             }
         }
     }
+    builder.set_cell_styles(cell_styles);
 
     Ok(builder.build())
 }

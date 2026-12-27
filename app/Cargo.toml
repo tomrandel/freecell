@@ -82,6 +82,12 @@ zip = { version = "0.6", default-features = false, features = ["deflate", "time"
 # is always opened with `DEFAULT_TIMEZONE` ("UTC"), so the portable build keeps UTC and a few
 # more (`portable-windows.yml`); a build without the variable has every timezone, as before.
 chrono-tz = { version = "0.10", features = ["filter-by-regex"] }
+# Not used by FreeCell's own code either: named only to pick the compression backend of `zip`
+# (Cargo unifies features, and `flate2` prefers a zlib backend when one is switched on).
+# `zlib-rs` is plain Rust like the default `miniz_oxide`, so it needs no C compiler, and it
+# inflates and deflates faster: a big workbook is one 45 MB sheet part to unpack on open and to
+# pack again on save.
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 roxmltree = "0.19"
 # Worker seam (Phase 4, components/engine_worker.md §Threading & channels):
 # `arc-swap` = the lock-free `Publication` snapshot slot (publish-then-bump);

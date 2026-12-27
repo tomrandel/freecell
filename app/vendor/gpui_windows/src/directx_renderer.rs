@@ -318,7 +318,17 @@ impl DirectXRenderer {
 
         self.upload_scene_buffers(scene)?;
 
+        // FreeCell: what a frame is made of and how long handing it to Direct3D took, for
+        // anyone timing a repaint (`RUST_LOG=debug`). Only read when debug logging is on.
+        let frame_started = log::log_enabled!(log::Level::Debug).then(std::time::Instant::now);
+        let mut batch_count = 0usize;
+        let mut path_batches = 0usize;
+
         for batch in scene.batches() {
+            batch_count += 1;
+            if matches!(batch, PrimitiveBatch::Paths(_)) {
+                path_batches += 1;
+            }
             match batch {
                 PrimitiveBatch::Shadows(range) => self.draw_shadows(range.start, range.len()),
                 PrimitiveBatch::Quads(range) => self.draw_quads(range.start, range.len()),
@@ -352,7 +362,25 @@ impl DirectXRenderer {
                 scene.surfaces.len(),
             ))?;
         }
-        self.present()
+        let presented = self.present();
+        if let Some(frame_started) = frame_started {
+            log::debug!(
+                "frame: {}x{} px, {} batches ({} of paths), {} quads, {} paths, {} shadows, {} underlines, {} mono, {} subpixel, {} poly sprites, {} us",
+                self.width,
+                self.height,
+                batch_count,
+                path_batches,
+                scene.quads.len(),
+                scene.paths.len(),
+                scene.shadows.len(),
+                scene.underlines.len(),
+                scene.monochrome_sprites.len(),
+                scene.subpixel_sprites.len(),
+                scene.polychrome_sprites.len(),
+                frame_started.elapsed().as_micros(),
+            );
+        }
+        presented
     }
 
     pub(crate) fn resize(&mut self, new_size: Size<DevicePixels>) -> Result<()> {

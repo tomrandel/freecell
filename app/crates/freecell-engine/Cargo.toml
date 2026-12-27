@@ -24,6 +24,9 @@ ironcalc_base.workspace = true
 ironcalc.workspace = true
 # Only for its `filter-by-regex` feature, which reaches IronCalc's copy (see the workspace manifest).
 chrono-tz.workspace = true
+# Only for its `zlib-rs` feature, which picks the compression backend `zip` uses (see the
+# workspace manifest).
+flate2.workspace = true
 thiserror.workspace = true
 tempfile.workspace = true
 # Phase 4 (eval worker seam, components/engine_worker.md): `arc-swap` holds the published

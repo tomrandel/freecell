@@ -695,6 +695,27 @@ impl SheetCacheBuilder {
         self.cell_styles.insert((row, col), id);
     }
 
+    /// Interns `style` and returns its id, for [`SheetCacheBuilder::set_cell_styles`].
+    pub fn intern_style(&mut self, style: RenderStyle) -> StyleId {
+        self.intern(style)
+    }
+
+    /// Sets the styles of many cells at once, each as `((row, col), id)` with an id from
+    /// [`SheetCacheBuilder::intern_style`]. The result is the same as one
+    /// [`SheetCacheBuilder::push_cell_style`] per cell, in the order given.
+    ///
+    /// For the engine's build loop, which meets the cells of a big sheet in no particular order:
+    /// half a million single inserts in random order made a tree of half-empty nodes and took a
+    /// large share of opening a workbook. Handed over in one go, the cells are sorted once and
+    /// the tree is built from the sorted run, with full nodes.
+    pub fn set_cell_styles(&mut self, cells: Vec<((u32, u32), StyleId)>) {
+        if self.cell_styles.is_empty() {
+            self.cell_styles = cells.into_iter().collect();
+        } else {
+            self.cell_styles.extend(cells);
+        }
+    }
+
     /// Interns + sets a whole-row band style.
     pub fn push_row_style(&mut self, row: u32, style: RenderStyle) {
         let id = self.intern(style);
