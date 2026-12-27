@@ -183,7 +183,14 @@ async-channel = "2"
 windows = { version = "0.61", features = ["Win32_UI_Shell", "Win32_System_Com"] }
 # The process-wide allocator on Windows (`main.rs`): faster than the Windows process heap for the
 # many small allocations of a workbook load. `default-features = false` = no secure mode.
-mimalloc = { version = "0.1", default-features = false }
+#
+# Both versions are held exactly: `main.rs` sets mimalloc's purge delay by the number that option
+# has in the mimalloc these versions build (see `release_freed_memory_at_once`), because
+# libmimalloc-sys has no name for it. When moving to newer versions, check the number against
+# `mi_option_purge_delay` in that mimalloc's `include/mimalloc.h`. `libmimalloc-sys` is named only
+# to hold its version; no code uses it by name.
+mimalloc = { version = "=0.1.52", default-features = false }
+libmimalloc-sys = { version = "=0.1.49", default-features = false }
 
 [dev-dependencies]
 # Phase 9 chrome interaction tests drive `ChromeView` through gpui's headless

@@ -37,6 +37,27 @@ use freecell_app::shell::{register_fonts, AppAssets, FreeCellApp};
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+/// Tells mimalloc to hand freed memory back to Windows at once, not after a delay.
+///
+/// With the delay, the memory is handed back the next time the thread that freed it uses the
+/// allocator. The threads that read a big workbook free tens of megabytes (the sheet's XML and
+/// what it was parsed into) and then end or go idle, so that next time does not come: measured on
+/// a 3.2 MB xlsx of 500,000 cells, the app rested at about 230 MB with the delay and at 145 MB
+/// without it, and opened the file as fast.
+#[cfg(target_os = "windows")]
+fn release_freed_memory_at_once() {
+    extern "C" {
+        /// `mi_option_set` of the mimalloc that `libmimalloc-sys` builds and links.
+        fn mi_option_set(option: std::ffi::c_int, value: std::ffi::c_long);
+    }
+    /// `mi_option_purge_delay` (milliseconds) in the `mi_option_t` of mimalloc 2.1 and of 3:
+    /// the versions `Cargo.toml` holds this crate to.
+    const MI_OPTION_PURGE_DELAY: std::ffi::c_int = 15;
+    // SAFETY: `mi_option_set` only stores a number in the allocator's own table of options, and
+    // may be called at any time from any thread.
+    unsafe { mi_option_set(MI_OPTION_PURGE_DELAY, 0) };
+}
+
 /// Parses an optional `--exit-after-ms <n>` argument (the render-spike safety valve).
 fn exit_after_ms() -> Option<u64> {
     let args: Vec<String> = std::env::args().collect();
@@ -72,6 +93,9 @@ fn open_arg() -> Option<PathBuf> {
 const DEFAULT_LOG_FILTER: &str = "info,gpui::svg_renderer=error";
 
 fn main() {
+    #[cfg(target_os = "windows")]
+    release_freed_memory_at_once();
+
     // Logging setup per architecture.md §8 (tracing + env-filter). Best-effort init.
     // `try_from_default_env` reads `RUST_LOG`, so an explicit `RUST_LOG` still wins.
     let _ = tracing_subscriber::fmt()
