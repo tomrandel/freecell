@@ -53,6 +53,11 @@ use super::{
     HEADER_SELECTED_BG, HEADER_TEXT, SCROLLBAR_FADE_SECS, SCROLLBAR_RGBA, SELECTION_FILL_ALPHA,
 };
 
+/// Whether the spinner of the "Opening *name*…" overlay turns. Off: every step of it is a whole
+/// frame, and without a graphics card those frames are drawn on the processors the file is being
+/// read on, so the file opens later. The overlay shows a still icon and the file's name.
+const SPIN_WHILE_OPENING: bool = false;
+
 /// Half-width (px) of a divider resize hotspot (`ui_design.md §3`: a 6 px zone centered on the
 /// divider). Also the ±3 px within which the resize cursor shows (`functional_spec.md §5.1`).
 const RESIZE_HOTSPOT_HALF: f32 = 3.0;
@@ -6323,7 +6328,11 @@ impl Render for GridView {
             // static loader icon (no `with_animation`), because the animation's rotation angle
             // depends on wall-clock time between first paint and the frame grabbed at xrefresh —
             // which would make the capture non-deterministic (`set_freeze_spinner`).
-            let spinner: AnyElement = if self.freeze_spinner {
+            //
+            // The spinner also stands still while a file is being read ([`SPIN_WHILE_OPENING`]):
+            // turning it draws the whole window again for every step, and on a computer that
+            // draws without a graphics card those frames take the processors the file is read on.
+            let spinner: AnyElement = if self.freeze_spinner || !SPIN_WHILE_OPENING {
                 Icon::new(IconName::Loader)
                     .with_size(gpui_component::Size::Medium)
                     .into_any_element()

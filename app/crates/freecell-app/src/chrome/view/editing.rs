@@ -912,8 +912,15 @@ impl ChromeView {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SPINNER_DELAY).await;
             this.update(cx, |this, cx| {
+                // The timer runs out after every move of the cell cursor, nearly always long
+                // after the content arrived, and then changes nothing. Draw again only when the
+                // spinner does appear: a window drawn without a graphics card pays for a whole
+                // frame each time.
+                let shown = this.data_row.spinner();
                 this.data_row.reduce(DataRowEvent::FetchTimeout { req_id });
-                cx.notify();
+                if this.data_row.spinner() != shown {
+                    cx.notify();
+                }
             })
             .ok();
         })
@@ -927,8 +934,12 @@ impl ChromeView {
                 cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(SPINNER_DELAY).await;
                     this.update(cx, |this, cx| {
+                        // As for the fetch timer: draw again only if the spinner appears.
+                        let shown = this.eval.spinner();
                         this.eval.reduce(EvalEvent::Timeout { epoch });
-                        cx.notify();
+                        if this.eval.spinner() != shown {
+                            cx.notify();
+                        }
                     })
                     .ok();
                 })

@@ -192,8 +192,8 @@ opt-level = "s"
 #   - `fix/text-format-input`: what is typed into a Text-formatted cell stays text ("0006" was
 #     stored as the number 6).
 [patch.crates-io]
-ironcalc = { git = "https://github.com/tomrandel/IronCalc", rev = "906709be8003b0f117e8d3868a5caee6adf009c0" }
-ironcalc_base = { git = "https://github.com/tomrandel/IronCalc", rev = "906709be8003b0f117e8d3868a5caee6adf009c0" }
+ironcalc = { git = "https://github.com/tomrandel/IronCalc", rev = "3979e27de67e8df4768e25e0c0991c02eeae960b" }
+ironcalc_base = { git = "https://github.com/tomrandel/IronCalc", rev = "3979e27de67e8df4768e25e0c0991c02eeae960b" }
 
 # ---------------------------------------------------------------------------------
 # GPL ship blocker (zed#55470). gpui pulls `sum_tree` -> `ztracing` -> `zlog` +
