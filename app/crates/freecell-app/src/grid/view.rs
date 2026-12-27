@@ -594,6 +594,9 @@ struct Frame {
     /// The ≤4 quadrant sub-frames, indexed by [`QuadKind`]. `None` = that quadrant is absent
     /// (empty range or zero-size dest). `M=K=0` leaves only [`QuadKind::Body`].
     quadrants: [Option<Quadrant>; 4],
+    /// The view zoom the axes above are built at (`1.0` = 100 %): cell text is drawn at the cell
+    /// font size times this.
+    zoom: f32,
 }
 
 impl Frame {
@@ -991,6 +994,53 @@ impl GridView {
         }
     }
 
+    /// The view zoom (`1.0` = 100 %).
+    pub fn zoom(&self) -> f32 {
+        self.sources.caches.read().zoom()
+    }
+
+    /// Sets the view zoom of this window, for every sheet: rows, columns and cell text are drawn
+    /// `zoom` times their size. Nothing of the workbook changes. Each sheet keeps the cell that was
+    /// at the top left of its view there.
+    pub fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        {
+            let mut caches = self.sources.caches.write();
+            let old = caches.zoom();
+            // The first row and column of each sheet's scrolling area, found before the sizes change.
+            let mut corners: Vec<(SheetId, u32, u32)> = Vec::new();
+            for (&sheet, &(scroll_x, scroll_y)) in &self.scroll {
+                if let Some(cache) = caches.get(sheet) {
+                    let (row_axis, col_axis) = cache.axes();
+                    let m = cache.frozen_rows().min(row_axis.count());
+                    let k = cache.frozen_cols().min(col_axis.count());
+                    corners.push((
+                        sheet,
+                        row_axis.index_at(row_axis.offset_of(m) + scroll_y),
+                        col_axis.index_at(col_axis.offset_of(k) + scroll_x),
+                    ));
+                }
+            }
+            caches.set_zoom(zoom);
+            if (caches.zoom() - old).abs() < 1e-6 {
+                return;
+            }
+            for (sheet, row, col) in corners {
+                if let Some(cache) = caches.get(sheet) {
+                    let (row_axis, col_axis) = cache.axes();
+                    let m = cache.frozen_rows().min(row_axis.count());
+                    let k = cache.frozen_cols().min(col_axis.count());
+                    let scroll_x = (col_axis.offset_of(col) - col_axis.offset_of(k)).max(0.0);
+                    let scroll_y = (row_axis.offset_of(row) - row_axis.offset_of(m)).max(0.0);
+                    self.scroll.insert(sheet, (scroll_x, scroll_y));
+                }
+            }
+        }
+        // A resize in progress was measured in the pixels of the old zoom.
+        self.resize_drag = None;
+        self.resize_preview = None;
+        cx.notify();
+    }
+
     /// The mirror's raw text for `(sheet, cell)` if a pending edit is mirrored there on this sheet
     /// (`functional_spec.md §1.2`).
     fn mirror_text_for(&self, cell: CellRef) -> Option<&str> {
@@ -1259,6 +1309,7 @@ impl GridView {
 
         let caches = self.sources.caches.read();
         let cache = caches.get(active)?;
+        let zoom = cache.zoom();
         // Keep the COMMITTED axes (never rebuilt per frame). A live/just-committed resize is applied
         // as a cheap O(1)-per-track `AxisPreview` delta, so a drag stays O(visible) even at
         // Excel-max (`components/grid_structure.md §5.1`; the §4 "no work proportional to sheet
@@ -1493,6 +1544,7 @@ impl GridView {
             frozen_rows: m,
             frozen_cols: k,
             quadrants,
+            zoom,
         })
     }
 
@@ -2230,6 +2282,7 @@ impl GridView {
     /// Update a live resize from the current pointer: `current_px = clamp(start_px + delta, MIN)`,
     /// where `delta` is the pointer's movement along the drag axis from the grab point.
     fn update_resize(&mut self, local_x: f32, local_y: f32, cx: &mut Context<Self>) {
+        let zoom = self.zoom();
         let Some(rd) = self.resize_drag.as_mut() else {
             return;
         };
@@ -2241,7 +2294,8 @@ impl GridView {
             RowOrCol::Col => MIN_COL_WIDTH_PX,
             RowOrCol::Row => MIN_ROW_HEIGHT_PX,
         };
-        rd.current_px = (rd.start_px + (coord - rd.origin_coord)).max(min);
+        // `start_px` / `current_px` are pixels on screen; the minimum is a size of the workbook.
+        rd.current_px = (rd.start_px + (coord - rd.origin_coord)).max(min * zoom);
         cx.notify();
     }
 
@@ -2259,12 +2313,14 @@ impl GridView {
             return;
         }
         self.resize_preview = Some(rd);
+        // The drag is in pixels on screen; the workbook takes the size at 100 %.
+        let zoom = self.zoom();
         self.events.emit(
             &GridEvent::ResizeCommitted {
                 axis: rd.axis,
                 start: rd.run.0,
                 end: rd.run.1,
-                px: rd.current_px,
+                px: rd.current_px / zoom,
             },
             window,
             cx,
@@ -2446,7 +2502,7 @@ impl GridView {
                     });
                     AutofitRowCell {
                         text: SharedString::from(pc.display_text.clone()),
-                        col_w: cache.col_width(pc.col),
+                        col_w: cache.col_width_unzoomed(pc.col),
                         font_px,
                         bold: style.map(|s| s.bold).unwrap_or(false),
                         italic: style.map(|s| s.italic).unwrap_or(false),
@@ -3549,7 +3605,7 @@ impl GridView {
                     let align = attr_style
                         .and_then(|s| s.h_align)
                         .unwrap_or_else(|| freecell_core::bidi::default_align(kind, &text));
-                    let font_px = attr_style.map(font_px_of).unwrap_or(CELL_FONT_PX);
+                    let font_px = attr_style.map(font_px_of).unwrap_or(CELL_FONT_PX) * frame.zoom;
                     if layout::text_overflows_column(&text, font_px, w, CELL_H_PAD) {
                         let span = layout::spill_span(
                             c,
@@ -3583,6 +3639,7 @@ impl GridView {
                             font_family.clone(),
                             skip_right_gridline,
                             skip_bottom_gridline,
+                            frame.zoom,
                         ));
                         spill_plans.push(SpillPlan {
                             row: r,
@@ -3607,6 +3664,7 @@ impl GridView {
                         font_family,
                         skip_right_gridline,
                         skip_bottom_gridline,
+                        frame.zoom,
                     )),
                 }
             }
@@ -3651,6 +3709,7 @@ impl GridView {
                 paint.font_family,
                 false,
                 false,
+                frame.zoom,
             ));
             // The anchor's explicit borders at the box outer edge (per-cell stored styles only, no
             // unified-border synthesis — `architecture.md §6`). Interior covered edges were dropped
@@ -3754,6 +3813,7 @@ impl GridView {
                 plan.align,
                 plan.style,
                 plan.font_family,
+                frame.zoom,
             ));
         }
 
@@ -4137,6 +4197,7 @@ impl GridView {
                 COL_HEADER_H,
                 column_label(c),
                 selected,
+                HEADER_FONT_PX,
             ));
         }
         // Accent edge under the selected (body) columns.
@@ -4161,6 +4222,7 @@ impl GridView {
                 COL_HEADER_H,
                 column_label(c),
                 selected,
+                HEADER_FONT_PX,
             ));
         }
         root_children.push(
@@ -4192,6 +4254,8 @@ impl GridView {
                 h,
                 (r + 1).to_string(),
                 selected,
+                // Row numbers shrink with their rows when zoomed out, so they stay inside them.
+                HEADER_FONT_PX * frame.zoom.min(1.0),
             ));
         }
         // Accent edge beside the selected (body) rows.
@@ -4216,6 +4280,8 @@ impl GridView {
                 h,
                 (r + 1).to_string(),
                 selected,
+                // Row numbers shrink with their rows when zoomed out, so they stay inside them.
+                HEADER_FONT_PX * frame.zoom.min(1.0),
             ));
         }
         root_children.push(
@@ -4326,7 +4392,7 @@ impl GridView {
                     root_children.push(resize_tooltip(
                         edge + 4.0,
                         2.0,
-                        format!("Width: {}", rd.current_px.round() as i32),
+                        format!("Width: {}", (rd.current_px / frame.zoom).round() as i32),
                     ));
                 }
                 RowOrCol::Row => {
@@ -4341,7 +4407,7 @@ impl GridView {
                     root_children.push(resize_tooltip(
                         2.0,
                         edge + 4.0,
-                        format!("Height: {}", rd.current_px.round() as i32),
+                        format!("Height: {}", (rd.current_px / frame.zoom).round() as i32),
                     ));
                 }
             }
@@ -5379,6 +5445,7 @@ fn cell_element(
     font_family: Option<SharedString>,
     skip_right_gridline: bool,
     skip_bottom_gridline: bool,
+    zoom: f32,
 ) -> AnyElement {
     let mut el = div()
         .absolute()
@@ -5396,7 +5463,7 @@ fn cell_element(
         .overflow_hidden()
         .whitespace_nowrap()
         .px(px(CELL_H_PAD))
-        .text_size(px(CELL_FONT_PX))
+        .text_size(px(CELL_FONT_PX * zoom))
         .text_color(text_color)
         // Render the grid in the bundled Inter family (an explicit per-cell family below still
         // wins, e.g. the serif case).
@@ -5452,7 +5519,7 @@ fn cell_element(
         // default (`0`) keeps the grid's `CELL_FONT_PX`. Mirror/pending cells pass `style: None`,
         // so they always render in the default font (`functional_spec.md §1.2`).
         if s.font_size_q != 0 {
-            el = el.text_size(px(s.font_size_q as f32 / 4.0 * 96.0 / 72.0));
+            el = el.text_size(px(s.font_size_q as f32 / 4.0 * 96.0 / 72.0 * zoom));
         }
     }
     // A non-default family renders per-cell (missing families fall back via gpui's fallback stack).
@@ -5536,6 +5603,7 @@ fn spill_element(
     align: Align,
     style: Option<RenderStyle>,
     font_family: Option<SharedString>,
+    zoom: f32,
 ) -> AnyElement {
     let mut el = div()
         .absolute()
@@ -5550,7 +5618,7 @@ fn spill_element(
         .overflow_hidden()
         .whitespace_nowrap()
         .px(px(CELL_H_PAD))
-        .text_size(px(CELL_FONT_PX))
+        .text_size(px(CELL_FONT_PX * zoom))
         .text_color(text_color)
         .font_family(GRID_FONT_FAMILY);
 
@@ -5579,7 +5647,7 @@ fn spill_element(
             None => el,
         };
         if s.font_size_q != 0 {
-            el = el.text_size(px(font_px_of(s)));
+            el = el.text_size(px(font_px_of(s) * zoom));
         }
     }
     if let Some(name) = font_family {
@@ -5589,7 +5657,15 @@ fn spill_element(
 }
 
 /// Builds one header label cell (`selected` gives the darker tint).
-fn header_element(x: f32, y: f32, w: f32, h: f32, label: String, selected: bool) -> AnyElement {
+fn header_element(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    label: String,
+    selected: bool,
+    font_px: f32,
+) -> AnyElement {
     div()
         .absolute()
         .left(px(x))
@@ -5609,7 +5685,7 @@ fn header_element(x: f32, y: f32, w: f32, h: f32, label: String, selected: bool)
         .border_r_1()
         .border_b_1()
         .border_color(rgb(HEADER_HAIRLINE))
-        .text_size(px(HEADER_FONT_PX))
+        .text_size(px(font_px))
         .text_color(rgb(HEADER_TEXT))
         .font_family(GRID_FONT_FAMILY)
         .child(label)
@@ -5955,6 +6031,7 @@ impl GridView {
             italic,
             underline: _,
         } = resolve_incell_font(style, &self.visible_font_families);
+        let size_px = size_px * frame.zoom;
         if wrap {
             // Measure the wrapped height of the live text at the cell's own width, reusing the Phase 7
             // measurement (clamped to `[default, MAX_AUTO_ROW_HEIGHT_PX]`); `incell_editor_size` then
@@ -6042,6 +6119,7 @@ impl GridView {
             self.visible_styles.get(&(cell.row, cell.col)).copied(),
             &self.visible_font_families,
         );
+        let font_px = font_px * frame.zoom;
         // Size the hosted input to (at least) its own font-scaled line box so a large font is not
         // clipped vertically (BUG A). gpui-component's single-line `Input` pins a fixed 32 px
         // control height (`Size::Medium` → `h_8`) and a fixed 20 px line height (`Rems(1.25)`)
@@ -6304,7 +6382,11 @@ impl Render for GridView {
             // cells and, for rows whose wrap inputs changed, ask the worker to grow/shrink them.
             // Runs after the layer build (which filled `self.wrap_cells`) so it has the real column
             // widths; the emit routes to `Command::AutoGrowRowHeights`.
-            self.run_autogrow(&frame, window, cx);
+            // Only at 100 %: the heights it reports are sizes of the workbook, and a zoomed view
+            // must not change them.
+            if (frame.zoom - 1.0).abs() < 1e-6 {
+                self.run_autogrow(&frame, window, cx);
+            }
             // Divider resize hotspots paint last (over the header strips) so they win the hit-test.
             root_children.extend(self.resize_hotspots(&frame, cx));
             // The in-cell completion list / signature hint (`gaps_closing_7_15 §1`) — rendered at

@@ -71,6 +71,9 @@ pub struct SheetCache {
     frozen_cols: u32,
     row_axis: Arc<Axis>,
     col_axis: Arc<Axis>,
+    /// The view zoom the two axes are built at (`1.0` = the sizes of the file). The sizes kept in
+    /// `*_default_px` / `*_overrides` are never zoomed; see [`SheetCache::set_zoom`].
+    zoom: f32,
     cell_styles: BTreeMap<(u32, u32), StyleId>,
     row_styles: BTreeMap<u32, StyleId>,
     col_styles: BTreeMap<u32, StyleId>,
@@ -122,20 +125,53 @@ pub struct SheetCache {
 /// axis (build + rebuild) routes through, so hidden→0 is applied uniformly and `*_overrides` can
 /// keep the real size for unhide-restore. `Axis` tolerates 0.0 safely — `index_at` never lands on a
 /// zero-size track, and offsets/totals sum correctly (research (B)).
+///
+/// `zoom` scales every track ([`SheetCache::set_zoom`]); a zoomed size is rounded to a whole pixel
+/// so that gridlines stay sharp. At `1.0` the sizes pass through untouched.
 fn axis_from(
     count: u32,
     default_px: f32,
     overrides: &BTreeMap<u32, f32>,
     hidden: &BTreeSet<u32>,
+    zoom: f32,
 ) -> Arc<Axis> {
-    if hidden.is_empty() {
+    let unzoomed = is_unzoomed(zoom);
+    if hidden.is_empty() && unzoomed {
         return Arc::new(Axis::from_overrides(count, default_px, overrides.clone()));
     }
     let mut effective = overrides.clone();
     for &i in hidden {
         effective.insert(i, 0.0);
     }
-    Arc::new(Axis::from_overrides(count, default_px, effective))
+    if unzoomed {
+        return Arc::new(Axis::from_overrides(count, default_px, effective));
+    }
+    for px in effective.values_mut() {
+        *px = zoomed_px(*px, zoom);
+    }
+    Arc::new(Axis::from_overrides(
+        count,
+        zoomed_px(default_px, zoom),
+        effective,
+    ))
+}
+
+/// The smallest and the largest view zoom ([`SheetCache::set_zoom`]).
+pub const MIN_ZOOM: f32 = 0.25;
+pub const MAX_ZOOM: f32 = 4.0;
+
+/// Whether `zoom` is the plain 100 % view.
+fn is_unzoomed(zoom: f32) -> bool {
+    (zoom - 1.0).abs() < 1e-6
+}
+
+/// A track size at `zoom`: a whole number of pixels, and never zero for a track that has a size.
+fn zoomed_px(px: f32, zoom: f32) -> f32 {
+    if px <= 0.0 {
+        0.0
+    } else {
+        (px * zoom).round().max(1.0)
+    }
 }
 
 /// The canonical default number-format code (IronCalc's `Style::default().num_fmt`, lowercase).
@@ -268,6 +304,54 @@ impl SheetCache {
     /// The width (px) of a single column.
     pub fn col_width(&self, col: u32) -> f32 {
         self.col_axis.size_of(col)
+    }
+
+    /// The height of a row as the workbook holds it, whatever the view zoom: what
+    /// [`row_height`](Self::row_height) gives at 100 %. `0.0` for a hidden row.
+    pub fn row_height_unzoomed(&self, row: u32) -> f32 {
+        if row >= self.row_count || self.hidden_rows.contains(&row) {
+            return 0.0;
+        }
+        self.row_overrides
+            .get(&row)
+            .copied()
+            .unwrap_or(self.row_default_px)
+    }
+
+    /// The width of a column as the workbook holds it, whatever the view zoom: what
+    /// [`col_width`](Self::col_width) gives at 100 %. `0.0` for a hidden column.
+    pub fn col_width_unzoomed(&self, col: u32) -> f32 {
+        if col >= self.col_count || self.hidden_cols.contains(&col) {
+            return 0.0;
+        }
+        self.col_overrides
+            .get(&col)
+            .copied()
+            .unwrap_or(self.col_default_px)
+    }
+
+    /// The view zoom the axes are built at (`1.0` = 100 %).
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    /// Sets the view zoom: the axes ([`axes`](Self::axes), and with them
+    /// [`row_height`](Self::row_height), [`col_width`](Self::col_width) and the totals) are rebuilt
+    /// with every track `zoom` times its size. The sizes of the workbook itself do not change:
+    /// the setters still take them, and the `*_unzoomed` readers still give them. Clamped to
+    /// [`MIN_ZOOM`]..=[`MAX_ZOOM`]; anything that is not a number is taken as `1.0`.
+    pub fn set_zoom(&mut self, zoom: f32) {
+        let zoom = if zoom.is_finite() {
+            zoom.clamp(MIN_ZOOM, MAX_ZOOM)
+        } else {
+            1.0
+        };
+        if (zoom - self.zoom).abs() < 1e-6 {
+            return;
+        }
+        self.zoom = zoom;
+        self.rebuild_row_axis();
+        self.rebuild_col_axis();
     }
 
     /// The total content height (px) — the vertical scroll extent.
@@ -484,6 +568,7 @@ impl SheetCache {
             self.row_default_px,
             &self.row_overrides,
             &self.hidden_rows,
+            self.zoom,
         );
     }
 
@@ -493,6 +578,7 @@ impl SheetCache {
             self.col_default_px,
             &self.col_overrides,
             &self.hidden_cols,
+            self.zoom,
         );
     }
 
@@ -792,12 +878,14 @@ impl SheetCacheBuilder {
             self.row_default_px,
             &self.row_overrides,
             &self.hidden_rows,
+            1.0,
         );
         let col_axis = axis_from(
             self.col_count,
             self.col_default_px,
             &self.col_overrides,
             &self.hidden_cols,
+            1.0,
         );
         SheetCache {
             row_count: self.row_count,
@@ -812,6 +900,7 @@ impl SheetCacheBuilder {
             frozen_cols: self.frozen_cols,
             row_axis,
             col_axis,
+            zoom: 1.0,
             cell_styles: self.cell_styles,
             row_styles: self.row_styles,
             col_styles: self.col_styles,
@@ -828,15 +917,46 @@ impl SheetCacheBuilder {
 
 /// The set of resident per-sheet caches (active + visited sheets). Exposed to the UI as
 /// `Arc<RwLock<SheetCaches>>`; the worker writes, the UI only reads.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct SheetCaches {
     sheets: HashMap<SheetId, SheetCache>,
+    /// The view zoom of the window these caches belong to (`1.0` = 100 %). Every cache of the
+    /// set is held at it, also one built and installed later ([`SheetCaches::insert`]).
+    zoom: f32,
+}
+
+impl Default for SheetCaches {
+    fn default() -> Self {
+        Self {
+            sheets: HashMap::new(),
+            zoom: 1.0,
+        }
+    }
 }
 
 impl SheetCaches {
     /// An empty set (no sheets built yet).
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The view zoom every cache of the set is held at (`1.0` = 100 %).
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    /// Sets the view zoom of every cache of the set, and of those installed from now on
+    /// ([`SheetCache::set_zoom`]: the axes are scaled, the sizes of the workbook are not).
+    pub fn set_zoom(&mut self, zoom: f32) {
+        let zoom = if zoom.is_finite() {
+            zoom.clamp(MIN_ZOOM, MAX_ZOOM)
+        } else {
+            1.0
+        };
+        self.zoom = zoom;
+        for cache in self.sheets.values_mut() {
+            cache.set_zoom(zoom);
+        }
     }
 
     /// The cache for `sheet`, if it has been built.
@@ -856,8 +976,9 @@ impl SheetCaches {
         self.sheets.retain(|id, _| keep(*id));
     }
 
-    /// Installs (or replaces) the cache for `sheet`.
-    pub fn insert(&mut self, sheet: SheetId, cache: SheetCache) {
+    /// Installs (or replaces) the cache for `sheet`, at the view zoom of the set.
+    pub fn insert(&mut self, sheet: SheetId, mut cache: SheetCache) {
+        cache.set_zoom(self.zoom);
         self.sheets.insert(sheet, cache);
     }
 
@@ -1327,5 +1448,79 @@ mod tests {
         assert!(caches.get(SheetId(1)).is_none());
         assert!(caches.remove(SheetId(0)).is_some());
         assert!(caches.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod zoom_tests {
+    use super::*;
+
+    fn cache() -> SheetCache {
+        SheetCacheBuilder::new(100, 10)
+            .row_height(3, 40.0)
+            .col_width(2, 61.0)
+            .build()
+    }
+
+    #[test]
+    fn zoom_scales_the_axes_and_leaves_the_sizes_of_the_workbook() {
+        let mut cache = cache();
+        let (rows_before, cols_before) = (cache.total_height(), cache.total_width());
+        cache.set_zoom(1.5);
+
+        assert_eq!(cache.zoom(), 1.5);
+        // drawn sizes: whole pixels at 150 %
+        assert_eq!(cache.row_height(0), (DEFAULT_ROW_HEIGHT_PX * 1.5).round());
+        assert_eq!(cache.row_height(3), 60.0);
+        assert_eq!(cache.col_width(2), 92.0); // 91.5 rounded
+        assert_eq!(cache.col_width(0), (DEFAULT_COL_WIDTH_PX * 1.5).round());
+        assert!(cache.total_height() > rows_before && cache.total_width() > cols_before);
+        // the workbook's own sizes
+        assert_eq!(cache.row_height_unzoomed(3), 40.0);
+        assert_eq!(cache.row_height_unzoomed(0), DEFAULT_ROW_HEIGHT_PX);
+        assert_eq!(cache.col_width_unzoomed(2), 61.0);
+        assert_eq!(cache.col_width_unzoomed(99), 0.0); // past the last column
+
+        // a size set while zoomed is a size of the workbook
+        cache.set_col_width(5, 80.0);
+        assert_eq!(cache.col_width_unzoomed(5), 80.0);
+        assert_eq!(cache.col_width(5), 120.0);
+
+        cache.set_zoom(1.0);
+        assert_eq!(cache.total_height(), rows_before);
+        assert_eq!(cache.row_height(3), 40.0);
+        assert_eq!(cache.col_width(5), 80.0);
+    }
+
+    #[test]
+    fn at_100_percent_both_readers_agree() {
+        let cache = cache();
+        for row in [0, 3, 99, 100, 5000] {
+            assert_eq!(cache.row_height(row), cache.row_height_unzoomed(row));
+        }
+        for col in [0, 2, 9, 10, 500] {
+            assert_eq!(cache.col_width(col), cache.col_width_unzoomed(col));
+        }
+    }
+
+    #[test]
+    fn a_cache_installed_later_takes_the_zoom_of_the_set() {
+        let mut caches = SheetCaches::new();
+        assert_eq!(caches.zoom(), 1.0);
+        caches.insert(SheetId(1), cache());
+        caches.set_zoom(0.5);
+        caches.insert(SheetId(2), cache());
+
+        for sheet in [SheetId(1), SheetId(2)] {
+            let cache = caches.get(sheet).unwrap();
+            assert_eq!(cache.zoom(), 0.5);
+            assert_eq!(cache.row_height(3), 20.0);
+            assert_eq!(cache.row_height_unzoomed(3), 40.0);
+        }
+        // out of range and not-a-number are tamed
+        caches.set_zoom(100.0);
+        assert_eq!(caches.zoom(), MAX_ZOOM);
+        caches.set_zoom(f32::NAN);
+        assert_eq!(caches.zoom(), 1.0);
     }
 }

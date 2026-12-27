@@ -2188,7 +2188,7 @@ impl Worker {
             .iter()
             .filter(|(row, _)| manual.is_none_or(|m| !m.contains(*row)))
             .map(|(&row, &wrap_px)| {
-                let final_px = built.row_height(row).max(wrap_px);
+                let final_px = built.row_height_unzoomed(row).max(wrap_px);
                 let target = if (final_px - freecell_core::cache::DEFAULT_ROW_HEIGHT_PX).abs()
                     < AUTO_GROW_EPS_PX
                 {
@@ -2276,7 +2276,8 @@ impl Worker {
                     .into_iter()
                     .filter(|(row, target)| {
                         let want = target.unwrap_or(default_px);
-                        (cache.row_height(*row) - want).abs() > AUTO_GROW_EPS_PX
+                        // The workbook's own height: the window may show the sheet zoomed.
+                        (cache.row_height_unzoomed(*row) - want).abs() > AUTO_GROW_EPS_PX
                     })
                     .collect();
                 if !real.is_empty() {

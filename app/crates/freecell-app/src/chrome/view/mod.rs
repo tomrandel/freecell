@@ -363,6 +363,9 @@ pub struct ChromeView {
     /// timer fires the send) and stamps the request's `req_id`, so a reply for a superseded
     /// selection is dropped.
     stats_seq: u64,
+    /// The view zoom of the grid in percent, as the zoom buttons of the tab bar show it. Kept for
+    /// the window only: it is not saved with the workbook.
+    zoom_percent: u32,
 
     /// Horizontal-scroller state for the **action row** — its button groups scroll (with chevrons)
     /// when the window is too small to fit them (`functional_spec.md §9B`, call site 1).
@@ -565,6 +568,7 @@ impl ChromeView {
             selection_stats: None,
             stats_show_minmax: false,
             stats_seq: 0,
+            zoom_percent: 100,
             action_scroller: HScroller::new(),
             tab_scroller: HScroller::new(),
             body: None,

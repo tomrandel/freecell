@@ -26,6 +26,28 @@ const TAB_DROP_ACCENT: u32 = 0x4472C4;
 /// lands before the first / after the last tab.
 const TAB_GAP_HALF: f32 = 2.0;
 
+/// The view zooms the zoom buttons of the tab bar step through, in percent.
+const ZOOM_STEPS: [u32; 11] = [50, 60, 70, 80, 90, 100, 110, 125, 150, 175, 200];
+
+/// The zoom step after `percent` going up, or before it going down; the end of the list when
+/// there is none.
+fn next_zoom_step(percent: u32, up: bool) -> u32 {
+    if up {
+        ZOOM_STEPS
+            .iter()
+            .copied()
+            .find(|step| *step > percent)
+            .unwrap_or(ZOOM_STEPS[ZOOM_STEPS.len() - 1])
+    } else {
+        ZOOM_STEPS
+            .iter()
+            .rev()
+            .copied()
+            .find(|step| *step < percent)
+            .unwrap_or(ZOOM_STEPS[0])
+    }
+}
+
 /// A potential or in-flight sheet-tab reorder drag (`functional_spec.md §6.1`, `ui_design.md §3`).
 /// Recorded on a tab mouse-down as a *potential* drag; `dragging` flips true only once the pointer
 /// crosses [`TAB_DRAG_THRESHOLD_PX`] from `start_x`, at which point the lift + drop indicator
@@ -494,6 +516,9 @@ impl ChromeView {
             row = row.child(action_divider());
         }
         row = row.child(self.render_selection_stats(cx));
+        // The view zoom, at the far right of the bar: always there, after its own divider.
+        row = row.child(action_divider());
+        row = row.child(self.render_zoom_control(cx));
 
         // The 2 px accent drop indicator at the insertion gap while dragging (`ui_design.md §3`).
         if let Some(x) = self.tab_drop_indicator_x() {
@@ -509,6 +534,76 @@ impl ChromeView {
         }
 
         row
+    }
+
+    /// The view zoom of the grid, in percent.
+    pub fn zoom_percent(&self) -> u32 {
+        self.zoom_percent
+    }
+
+    /// Shows the grid at `percent` (kept within the first and the last of [`ZOOM_STEPS`]).
+    pub fn set_zoom_percent(&mut self, percent: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let percent = percent.clamp(ZOOM_STEPS[0], ZOOM_STEPS[ZOOM_STEPS.len() - 1]);
+        if percent == self.zoom_percent {
+            return;
+        }
+        self.zoom_percent = percent;
+        self.grid.emit(
+            ChromeGridRequest::SetZoom(percent as f32 / 100.0),
+            window,
+            cx,
+        );
+        cx.notify();
+    }
+
+    /// The zoom buttons at the right end of the tab bar: zoom out, the current zoom (a click on it
+    /// goes back to 100 %), zoom in.
+    fn render_zoom_control(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let percent = self.zoom_percent;
+        div()
+            .id("zoom-control")
+            .debug_selector(|| "zoom-control".into())
+            .flex()
+            .items_center()
+            .h_full()
+            .child(
+                Button::new("zoom-out")
+                    .label("\u{2212}")
+                    .tooltip("Zoom out")
+                    .ghost()
+                    .small()
+                    .disabled(percent <= ZOOM_STEPS[0])
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        let next = next_zoom_step(this.zoom_percent, false);
+                        this.set_zoom_percent(next, window, cx);
+                    })),
+            )
+            .child(
+                // A fixed width, so that the buttons on both sides stay where they are while the
+                // number changes between two and three digits.
+                div().w(px(52.0)).flex().justify_center().child(
+                    Button::new("zoom-reset")
+                        .label(format!("{percent}%"))
+                        .tooltip("Back to 100%")
+                        .ghost()
+                        .small()
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.set_zoom_percent(100, window, cx);
+                        })),
+                ),
+            )
+            .child(
+                Button::new("zoom-in")
+                    .label("+")
+                    .tooltip("Zoom in")
+                    .ghost()
+                    .small()
+                    .disabled(percent >= ZOOM_STEPS[ZOOM_STEPS.len() - 1])
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        let next = next_zoom_step(this.zoom_percent, true);
+                        this.set_zoom_percent(next, window, cx);
+                    })),
+            )
     }
 
     fn render_tab(&self, tab: &SheetTab, cx: &mut Context<Self>) -> gpui::AnyElement {

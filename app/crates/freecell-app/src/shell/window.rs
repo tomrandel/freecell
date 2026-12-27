@@ -2596,6 +2596,15 @@ fn make_chrome_grid_sink(
                     switch_grid_to_sheet(&grid, chrome.as_ref(), &client, &shared, id, window, cx);
                 });
             }
+            ChromeGridRequest::SetZoom(zoom) => {
+                // Deferred like the others: the grid may be mid-`update` as the emitter.
+                let zoom = *zoom;
+                window.defer(cx, move |_window, cx| {
+                    if let Some(grid) = grid.upgrade() {
+                        grid.update(cx, |g, cx| g.set_zoom(zoom, cx));
+                    }
+                });
+            }
             ChromeGridRequest::EditState {
                 mirror,
                 in_cell,

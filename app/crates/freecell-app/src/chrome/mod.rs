@@ -99,6 +99,9 @@ pub enum ChromeGridRequest {
     FocusGrid,
     /// Switch the grid to `sheet` (tab click).
     SetActiveSheet(SheetId),
+    /// Show the grid at this view zoom (`1.0` = 100 %; the zoom buttons of the tab bar). Nothing
+    /// of the workbook changes.
+    SetZoom(f32),
     /// Push the current edit's grid-facing state after every edit transition
     /// (`components/edit_controller.md §4.3–4.4`): the live cell **mirror** (raw text under the
     /// pending cell), the open **in-cell** overlay cell, and the in-cell **cap** popover message.
