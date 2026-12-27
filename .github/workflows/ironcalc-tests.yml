@@ -47,6 +47,6 @@ jobs:
         working-directory: ironcalc
         run: cargo test -p ironcalc
 
-      - name: Test the engine's handling of typed input
+      - name: Test the engine
         working-directory: ironcalc
-        run: cargo test -p ironcalc_base --lib -- set_user_input quote_prefix test_general test_styles
+        run: cargo test -p ironcalc_base --lib
