@@ -122,6 +122,10 @@ pub enum LoadError {
     /// malformed record (`functional_spec.md §2`, D2.5). The message is the dialog detail.
     #[error("This CSV can't be imported: {0}")]
     BadCsv(String),
+    /// An old binary Excel file (`.xls`) can't be read: it is not the plain sheet that
+    /// [`WorkbookDocument::import_xls`] reads. The message is the dialog detail.
+    #[error("This .xls file can't be opened: {0}")]
+    BadXls(String),
     /// The calculation engine **panicked** while opening the file, and the worker caught it
     /// (`engine-worker-hardening functional_spec.md F2.1`). Distinct from [`Corrupt`](Self::Corrupt):
     /// the importer didn't return an error, it unwound.
@@ -330,6 +334,31 @@ impl WorkbookDocument {
     pub fn import_csv(path: &Path) -> Result<Self, LoadError> {
         crate::instrument::record_engine_call();
         let mut bytes = std::fs::read(path).map_err(|e| LoadError::Io(e.to_string()))?;
+        // The app sends an `.xls` this way too: like a CSV it is values to put in a fresh untitled
+        // workbook, saved from then on as `.xlsx`. Told apart by its bytes, not its name.
+        if crate::biff::is_biff_stream(&bytes) {
+            return Self::import_xls(&bytes);
+        }
+        if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
+            return Err(LoadError::BadXls(
+                "it is a workbook saved by Excel 97-2003, or a password-protected one. FreeCell \
+                 reads the plain .xls sheets that other programs export, and .xlsx. Open it in \
+                 Excel and save it as .xlsx."
+                    .to_string(),
+            ));
+        }
+        if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("xls"))
+        {
+            // Some programs write a web page or tab-separated text under an `.xls` name. Read as
+            // a CSV that would give a sheet of markup or one long column; say what it is.
+            return Err(LoadError::BadXls(
+                "it has the .xls name but is not an Excel sheet inside (it may be a web page or \
+                 text file that a program saved under that name)."
+                    .to_string(),
+            ));
+        }
         // Tolerate a leading UTF-8 BOM (D2.5): strip it before decoding so A1 isn't polluted.
         if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
             bytes.drain(0..3);
@@ -387,6 +416,51 @@ impl WorkbookDocument {
         }
         // A fresh import carries no cached values (unlike an opened `.xlsx`), so evaluate once so
         // formula cells paint their computed value on first frame.
+        model.evaluate();
+        Ok(Self {
+            model: UserModel::from_model(model),
+        })
+    }
+
+    /// Imports an old binary Excel sheet (`.xls`, a bare BIFF stream: [`crate::biff`]) into a
+    /// fresh untitled single-sheet workbook. Only values are read. A text stays a text whatever
+    /// it looks like: the codes and barcodes of an item list are texts in these files, and
+    /// `0042` or a 13-digit barcode must come out as written. Numbers stay numbers.
+    ///
+    /// Built on a raw [`Model`] like [`import_csv`](Self::import_csv), so the undo history starts
+    /// empty.
+    fn import_xls(bytes: &[u8]) -> Result<Self, LoadError> {
+        let cells = crate::biff::read_cells(bytes).map_err(LoadError::BadXls)?;
+        let mut model = Model::new_empty(
+            NEW_WORKBOOK_NAME,
+            DEFAULT_LOCALE,
+            DEFAULT_TIMEZONE,
+            DEFAULT_LANGUAGE,
+        )
+        .map_err(LoadError::Corrupt)?;
+        let max_rows = freecell_core::limits::MAX_ROWS as u64;
+        let max_cols = freecell_core::limits::MAX_COLS as u64;
+        for cell in &cells {
+            if u64::from(cell.row) >= max_rows || u64::from(cell.col) >= max_cols {
+                return Err(LoadError::BadXls(
+                    "it has cells beyond the maximum sheet size".to_string(),
+                ));
+            }
+            let (row, column) = (cell.row as i32 + 1, cell.col as i32 + 1);
+            let set: Result<(), String> = match &cell.value {
+                crate::biff::BiffValue::Text(text) if text.is_empty() => Ok(()),
+                crate::biff::BiffValue::Text(text) => {
+                    model.update_cell_with_text(0, row, column, text)
+                }
+                crate::biff::BiffValue::Number(number) => {
+                    model.update_cell_with_number(0, row, column, *number)
+                }
+                crate::biff::BiffValue::Bool(value) => {
+                    model.update_cell_with_bool(0, row, column, *value)
+                }
+            };
+            set.map_err(LoadError::Corrupt)?;
+        }
         model.evaluate();
         Ok(Self {
             model: UserModel::from_model(model),
@@ -2446,6 +2520,85 @@ mod tests {
 
     fn cell_val(doc: &WorkbookDocument, row: u32, col: u32) -> CellData {
         doc.cell_value(0, CellRef::new(row, col))
+    }
+
+    /// One BIFF record: id, length, data.
+    fn biff_record(id: u16, data: &[u8]) -> Vec<u8> {
+        let mut bytes = id.to_le_bytes().to_vec();
+        bytes.extend_from_slice(&(data.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(data);
+        bytes
+    }
+
+    /// A `LABEL` record: the text `text` (bytes of the Hebrew code page) at `row`, `col`.
+    fn biff_label(row: u16, col: u16, text: &[u8]) -> Vec<u8> {
+        let mut data = row.to_le_bytes().to_vec();
+        data.extend_from_slice(&col.to_le_bytes());
+        data.extend_from_slice(&[0, 0]);
+        data.extend_from_slice(&(text.len() as u16).to_le_bytes());
+        data.extend_from_slice(text);
+        biff_record(0x0204, &data)
+    }
+
+    #[test]
+    fn import_xls_keeps_codes_as_text_and_prices_as_numbers() {
+        // The shape of a till's item export: a header row, then code, description, barcode as
+        // texts and the price as a number. Opened through the same door as a CSV.
+        let mut xls = biff_record(0x0809, &[0, 0, 0x10, 0, 0, 0, 0, 0]);
+        xls.extend(biff_label(0, 0, b"IT_CODE"));
+        xls.extend(biff_label(0, 1, b"IT_DESC"));
+        xls.extend(biff_label(1, 0, b"0042"));
+        xls.extend(biff_label(1, 1, &[0xE7, 0xEC, 0xE1]));
+        xls.extend(biff_label(1, 2, b"7290004828165"));
+        let mut price = vec![1, 0, 3, 0, 0, 0];
+        price.extend_from_slice(&18.1f64.to_le_bytes());
+        xls.extend(biff_record(0x0203, &price));
+        // a text that looks like a formula or a number is still the text that was written
+        xls.extend(biff_label(2, 0, b"=1+2"));
+        xls.extend(biff_label(2, 1, b"12.50"));
+        xls.extend(biff_record(0x000A, &[]));
+
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("items.xls");
+        fs::write(&path, &xls).unwrap();
+        let doc = WorkbookDocument::from_source(&DocumentSource::ImportCsv(path))
+            .expect("the sheet should open");
+
+        assert_eq!(cell_val(&doc, 0, 0), CellData::Text("IT_CODE".into()));
+        assert_eq!(cell_val(&doc, 0, 1), CellData::Text("IT_DESC".into()));
+        assert_eq!(cell_val(&doc, 1, 0), CellData::Text("0042".into()));
+        assert_eq!(cell_val(&doc, 1, 1), CellData::Text("חלב".into()));
+        assert_eq!(
+            cell_val(&doc, 1, 2),
+            CellData::Text("7290004828165".into())
+        );
+        assert_eq!(cell_val(&doc, 1, 3), CellData::Number(18.1));
+        assert_eq!(cell_val(&doc, 2, 0), CellData::Text("=1+2".into()));
+        assert_eq!(cell_val(&doc, 2, 1), CellData::Text("12.50".into()));
+        assert_eq!(
+            doc.formatted_value(0, CellRef::new(1, 0)).unwrap(),
+            "0042"
+        );
+    }
+
+    #[test]
+    fn import_xls_says_what_it_cannot_read() {
+        let dir = tempdir().unwrap();
+        // a workbook saved by Excel 97-2003 (an OLE compound file)
+        let ole = dir.path().join("excel.xls");
+        let ole_start: [u8; 10] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, 0, 0];
+        fs::write(&ole, ole_start).unwrap();
+        assert!(matches!(
+            WorkbookDocument::import_csv(&ole),
+            Err(LoadError::BadXls(_))
+        ));
+        // a web page saved under an .xls name
+        let page = dir.path().join("page.xls");
+        fs::write(&page, b"<html><table><tr><td>1</td></tr></table></html>").unwrap();
+        assert!(matches!(
+            WorkbookDocument::import_csv(&page),
+            Err(LoadError::BadXls(_))
+        ));
     }
 
     #[test]

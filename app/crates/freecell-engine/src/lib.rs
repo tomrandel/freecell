@@ -24,6 +24,7 @@
 //! touched cells), shipping `StyleCacheUpdated` deltas — provably in agreement with a fresh
 //! engine re-read (the load-bearing contract).
 
+pub(crate) mod biff;
 pub(crate) mod cache;
 pub mod chart;
 pub(crate) mod cond_fmt_convert;

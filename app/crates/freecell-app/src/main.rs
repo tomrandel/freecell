@@ -77,7 +77,8 @@ fn open_arg() -> Option<PathBuf> {
             return None;
         }
         let lower = a.to_ascii_lowercase();
-        (lower.ends_with(".xlsx") || lower.ends_with(".csv")).then(|| PathBuf::from(a))
+        (lower.ends_with(".xlsx") || lower.ends_with(".csv") || lower.ends_with(".xls"))
+            .then(|| PathBuf::from(a))
     })
 }
 

@@ -838,9 +838,14 @@ impl FreeCellApp {
 
 /// Whether `path` has a `.csv` extension (case-insensitive) — the import trigger
 /// (`functional_spec.md §2`, D2.3: Open auto-detects `.csv` by extension).
+///
+/// An old binary Excel sheet (`.xls`) goes the same way: its values are put in a fresh untitled
+/// workbook, and Save asks where to keep it as `.xlsx`, so the `.xls` itself is never written
+/// over with a file of another format. The engine tells the two apart by their bytes
+/// (`WorkbookDocument::import_csv`).
 fn is_csv_path(path: &Path) -> bool {
     path.extension()
-        .map(|e| e.eq_ignore_ascii_case("csv"))
+        .map(|e| e.eq_ignore_ascii_case("csv") || e.eq_ignore_ascii_case("xls"))
         .unwrap_or(false)
 }
 
