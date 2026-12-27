@@ -56,6 +56,12 @@ pub const DEFAULT_LANGUAGE: &str = "en";
 /// titles this `Untitled` until first save).
 pub const NEW_WORKBOOK_NAME: &str = "Untitled";
 
+/// The width given to a column of an imported `.xls` sheet for each character of its longest
+/// value, and the room added to it, in the engine's pixels. A digit of the cell font is a little
+/// narrower than this, a Hebrew letter narrower still, so the longest value fits.
+const XLS_CHARACTER_PX: f64 = 8.0;
+const XLS_COLUMN_PADDING_PX: f64 = 16.0;
+
 /// Where a document's initial state comes from (`components/engine_worker.md` —
 /// `DocumentClient::spawn` consumes this in Phase 4).
 #[derive(Debug, Clone)]
@@ -440,12 +446,22 @@ impl WorkbookDocument {
         .map_err(LoadError::Corrupt)?;
         let max_rows = freecell_core::limits::MAX_ROWS as u64;
         let max_cols = freecell_core::limits::MAX_COLS as u64;
+        // The longest value of each column, in characters: these files carry no column widths,
+        // and at the default width a barcode or a description is cut off.
+        let mut longest: std::collections::BTreeMap<u32, usize> = std::collections::BTreeMap::new();
         for cell in &cells {
             if u64::from(cell.row) >= max_rows || u64::from(cell.col) >= max_cols {
                 return Err(LoadError::BadXls(
                     "it has cells beyond the maximum sheet size".to_string(),
                 ));
             }
+            let shown = match &cell.value {
+                crate::biff::BiffValue::Text(text) => text.chars().count(),
+                crate::biff::BiffValue::Number(number) => number.to_string().len(),
+                crate::biff::BiffValue::Bool(_) => 5,
+            };
+            let longest_here = longest.entry(cell.col).or_insert(0);
+            *longest_here = (*longest_here).max(shown);
             let (row, column) = (cell.row as i32 + 1, cell.col as i32 + 1);
             let set: Result<(), String> = match &cell.value {
                 crate::biff::BiffValue::Text(text) if text.is_empty() => Ok(()),
@@ -460,6 +476,19 @@ impl WorkbookDocument {
                 }
             };
             set.map_err(LoadError::Corrupt)?;
+        }
+        // Widen the columns whose values need it: about 8 px a character and some room, up to 60
+        // characters. A column of short values keeps the default width.
+        for (col, characters) in longest {
+            let width = XLS_COLUMN_PADDING_PX + XLS_CHARACTER_PX * characters.min(60) as f64;
+            let default_width = model
+                .get_column_width(0, col as i32 + 1)
+                .map_err(LoadError::Corrupt)?;
+            if width > default_width {
+                model
+                    .set_column_width(0, col as i32 + 1, width)
+                    .map_err(LoadError::Corrupt)?;
+            }
         }
         model.evaluate();
         Ok(Self {
