@@ -3355,6 +3355,14 @@ impl GridView {
         }
         self.events
             .emit(&GridEvent::TypeToEdit(ch.to_string()), window, cx);
+        // The key is used up: its character is now the content of the edit. Left to propagate, the
+        // platform would also deliver the character as text input (`WM_CHAR` on Windows). That
+        // goes nowhere as long as no frame is drawn in between, because the input focused just now
+        // takes text only once it has been painted. But a frame can be drawn in between (any
+        // key-up dispatched while the window is dirty draws one), and then the character is
+        // entered twice: "12345" typed, "112345" in the cell. Seen with keys posted to the window
+        // faster than a frame takes to draw.
+        cx.stop_propagation();
     }
 
     /// Applies a keyboard `motion` to the active sheet's selection (clamped to sheet bounds),
