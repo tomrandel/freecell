@@ -3,6 +3,8 @@
 # The only source change is in `src/direct_write.rs` (`DrawGlyphRun`): right-to-left runs
 # (Hebrew, Arabic) are placed from DirectWrite's own baseline origin instead of being laid
 # out left to right, which drew them backwards. See vendor/README.md.
+# Also changed: `src/window.rs` (`Drop` of the drag-and-drop handler) sends a mouse move before
+# the drop, so a file dropped on a window whose last input was a key press is not ignored.
 #
 # The manifest is upstream's with every `workspace = true` entry written out (values copied
 # from zed's root Cargo.toml at that rev), because this copy lives outside zed's workspace.

@@ -1171,13 +1171,23 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
                 .log_err();
         }
         let scale_factor = self.0.state.scale_factor.get();
-        let input = PlatformInput::FileDrop(FileDropEvent::Submit {
-            position: logical_point(
-                cursor_position.x as f32,
-                cursor_position.y as f32,
-                scale_factor,
-            ),
-        });
+        let position = logical_point(
+            cursor_position.x as f32,
+            cursor_position.y as f32,
+            scale_factor,
+        );
+        // FreeCell: gpui gives a drop only to an element the pointer is over, and counts no
+        // element as under the pointer while the window's last input was a key press. Only a
+        // mouse move or press ends that, and gpui notes it before it turns the file-drop events
+        // into mouse events, so they do not end it. A file dragged in from another program
+        // after typing in a cell was therefore dropped on nothing. This is the mouse move gpui
+        // itself makes of every drag-over event, sent as one, so the drop that follows lands.
+        self.handle_drag_drop(PlatformInput::MouseMove(gpui::MouseMoveEvent {
+            position,
+            pressed_button: Some(gpui::MouseButton::Left),
+            modifiers: gpui::Modifiers::default(),
+        }));
+        let input = PlatformInput::FileDrop(FileDropEvent::Submit { position });
         self.handle_drag_drop(input);
 
         Ok(())
