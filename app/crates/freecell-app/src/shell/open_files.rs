@@ -17,6 +17,37 @@
 
 use std::path::PathBuf;
 
+use gpui::{div, prelude::*, ExternalPaths};
+
+/// A see-through layer over a whole window that opens the files dropped on it from the file
+/// manager. Each goes through [`FreeCellApp::open_path`](super::FreeCellApp::open_path), as a
+/// file picked in the Open panel does: a workbook that is already open comes to the front, and a
+/// file that cannot be read gets the usual message.
+///
+/// It is the **last** child of the window's root, so it lies over everything else. gpui hands a
+/// drop to the elements under the pointer and stops at one that blocks the mouse (a dialog, an
+/// open menu, the editor in a cell); above those, a drop anywhere in the window arrives here.
+/// The layer takes nothing else: it has no other listener and does not block the mouse, so
+/// clicks, hover and scrolling reach what is under it as before.
+///
+/// The open is deferred. It opens a window and can close the welcome window, which must not
+/// happen while the window that got the drop is still handling the mouse event.
+pub(super) fn file_drop_layer() -> impl IntoElement {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .on_drop(|dropped: &ExternalPaths, _window, cx| {
+            let paths = dropped.paths().to_vec();
+            cx.defer(move |cx| {
+                for path in &paths {
+                    super::FreeCellApp::open_path(path, cx);
+                }
+            });
+        })
+}
+
 /// Converts one raw open-event URL string into a filesystem path, or `None` if it is not a local
 /// file we should open (architecture.md §3.3).
 ///

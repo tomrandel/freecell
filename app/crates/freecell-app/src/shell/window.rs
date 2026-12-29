@@ -1816,6 +1816,8 @@ impl Render for WorkbookWindow {
             }))
             .child(self.render_body(cx))
             .children(self.render_modal(cx))
+            // A file dropped anywhere on the window opens (in its own window).
+            .child(super::open_files::file_drop_layer())
     }
 }
 

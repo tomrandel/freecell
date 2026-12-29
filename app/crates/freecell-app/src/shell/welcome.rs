@@ -193,6 +193,8 @@ impl Render for WelcomeView {
                     .child(self.render_right_pane(cx)),
             )
             .children(self.render_modal(cx))
+            // A file dropped anywhere on the window opens, as a click on a recent file does.
+            .child(super::open_files::file_drop_layer())
     }
 }
 
