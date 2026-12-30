@@ -330,6 +330,13 @@ impl WorkbookWindow {
         let in_cell_input = chrome.read(cx).in_cell_input();
         grid.update(cx, |g, cx| g.set_incell_input(in_cell_input, cx));
 
+        // A new window shows its sheets in the direction chosen last (the direction button of the
+        // tab bar; remembered in the user's profile, `view_prefs`).
+        if super::view_prefs::right_to_left() {
+            grid.update(cx, |g, cx| g.set_right_to_left(true, cx));
+            chrome.update(cx, |c, cx| c.show_right_to_left(true, cx));
+        }
+
         // An `OpenFile` window shows the "Opening name…" overlay over the grid until `Loaded`.
         if let Some(name) = loading.clone() {
             grid.update(cx, |g, cx| g.set_loading(Some(name), cx));
@@ -2604,6 +2611,17 @@ fn make_chrome_grid_sink(
                 window.defer(cx, move |_window, cx| {
                     if let Some(grid) = grid.upgrade() {
                         grid.update(cx, |g, cx| g.set_zoom(zoom, cx));
+                    }
+                });
+            }
+            ChromeGridRequest::SetRightToLeft(on) => {
+                // The choice is the user's, not the workbook's: remembered for the windows opened
+                // later and for the next start. Deferred like the others.
+                let on = *on;
+                super::view_prefs::set_right_to_left(on);
+                window.defer(cx, move |_window, cx| {
+                    if let Some(grid) = grid.upgrade() {
+                        grid.update(cx, |g, cx| g.set_right_to_left(on, cx));
                     }
                 });
             }

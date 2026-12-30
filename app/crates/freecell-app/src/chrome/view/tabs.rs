@@ -516,7 +516,10 @@ impl ChromeView {
             row = row.child(action_divider());
         }
         row = row.child(self.render_selection_stats(cx));
-        // The view zoom, at the far right of the bar: always there, after its own divider.
+        // The view controls, at the far right of the bar: always there, each after its own
+        // divider. First the direction of the sheet, then the zoom.
+        row = row.child(action_divider());
+        row = row.child(self.render_direction_control(cx));
         row = row.child(action_divider());
         row = row.child(self.render_zoom_control(cx));
 
@@ -554,6 +557,60 @@ impl ChromeView {
             cx,
         );
         cx.notify();
+    }
+
+    /// Whether the grid shows its sheets right to left.
+    pub fn right_to_left(&self) -> bool {
+        self.right_to_left
+    }
+
+    /// Records the direction the grid shows its sheets in, for the button of the tab bar and the
+    /// arrow keys of an edit. The grid is not told: this is for the window, which sets both when
+    /// it opens.
+    pub fn show_right_to_left(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.right_to_left != on {
+            self.right_to_left = on;
+            cx.notify();
+        }
+    }
+
+    /// Shows the sheets right to left (column A at the right edge) or left to right.
+    pub fn set_right_to_left(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.right_to_left == on {
+            return;
+        }
+        self.right_to_left = on;
+        self.grid
+            .emit(ChromeGridRequest::SetRightToLeft(on), window, cx);
+        cx.notify();
+    }
+
+    /// The direction button of the tab bar, left of the zoom buttons: pressed while the sheets are
+    /// shown right to left; a click turns that on or off.
+    fn render_direction_control(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let on = self.right_to_left;
+        div()
+            .id("direction-control")
+            .debug_selector(|| "direction-control".into())
+            .flex()
+            .items_center()
+            .h_full()
+            .child(
+                Button::new("right-to-left")
+                    .label("RTL")
+                    .tooltip(if on {
+                        "Sheet is shown right to left. Click for left to right"
+                    } else {
+                        "Show the sheet right to left"
+                    })
+                    .ghost()
+                    .small()
+                    .selected(on)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        let on = !this.right_to_left;
+                        this.set_right_to_left(on, window, cx);
+                    })),
+            )
     }
 
     /// The zoom buttons at the right end of the tab bar: zoom out, the current zoom (a click on it

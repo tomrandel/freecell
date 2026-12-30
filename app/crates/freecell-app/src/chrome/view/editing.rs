@@ -337,7 +337,11 @@ impl ChromeView {
                     self.leave_quick_edit(window, cx);
                     false
                 } else {
+                    // Left and right as on the screen: in a right-to-left view the left arrow goes
+                    // on to the next column.
                     let dir = match key {
+                        "left" if self.right_to_left => Direction::Right,
+                        "right" if self.right_to_left => Direction::Left,
                         "left" => Direction::Left,
                         "right" => Direction::Right,
                         "up" => Direction::Up,

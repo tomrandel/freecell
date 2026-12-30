@@ -154,6 +154,8 @@ fn main() {
         // Load the persisted recent-files list once, at startup (kept out of `init` so gpui
         // tests never read the real per-user data dir — architecture.md §3).
         FreeCellApp::load_recents(cx);
+        // The remembered view choices (sheets right to left), read here for the same reason.
+        freecell_app::shell::view_prefs::load();
 
         // Startup welcome-vs-open decision, split per platform (xlsx-file-association,
         // functional_spec.md §5.5, architecture.md §3.2). A CLI/argv path opens synchronously on

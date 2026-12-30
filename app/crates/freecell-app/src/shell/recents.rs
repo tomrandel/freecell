@@ -28,14 +28,21 @@ const DATA_DIR_VARIABLE: &str = "FREECELL_DATA_DIR";
 /// nothing beside itself. Earlier builds of it kept the list in a `FreeCell-data` folder beside
 /// the program; such a list is carried over here once (see [`carry_over_old_list`]).
 pub fn recents_store_path() -> Option<PathBuf> {
-    let store = match std::env::var_os(DATA_DIR_VARIABLE) {
-        Some(dir) if !dir.is_empty() => Some(PathBuf::from(dir).join("recents.json")),
-        _ => dirs::data_dir().map(|dir| dir.join("FreeCell").join("recents.json")),
-    };
+    let store = data_file("recents.json");
     if let (Some(store), Some(old_dir)) = (&store, old_portable_data_dir()) {
         carry_over_old_list(&old_dir, store);
     }
     store
+}
+
+/// Where the program keeps a file of its own named `name`: in the folder of the recent-files
+/// list (`<data_dir>/FreeCell/`, or the folder [`DATA_DIR_VARIABLE`] names). `None` when no
+/// per-user data directory resolves.
+pub fn data_file(name: &str) -> Option<PathBuf> {
+    match std::env::var_os(DATA_DIR_VARIABLE) {
+        Some(dir) if !dir.is_empty() => Some(PathBuf::from(dir).join(name)),
+        _ => dirs::data_dir().map(|dir| dir.join("FreeCell").join(name)),
+    }
 }
 
 /// Where earlier builds of the portable program (its file name contains `portable`, any letter

@@ -42,6 +42,7 @@ use freecell_core::{
 use crate::chrome::AutocompleteDisplay;
 
 use super::chart_layer::{self, ChartPlacement, ChartRect, Handle, HANDLE_HIT_HALF, HANDLE_PX};
+use super::direction::{self, Sided as _};
 use super::input::{command_for_key, GridKeyCommand};
 use super::layout::{
     self, ContentArea, GridHit, COL_HEADER_H, RENDER_OVERSCAN, SCROLLBAR_INSET, SCROLLBAR_THICKNESS,
@@ -339,6 +340,9 @@ pub struct GridView {
     /// full-window). Falls back to the window size (whole window) when not yet captured — the
     /// full-window render-tests / demo are unaffected (bounds ≈ the window).
     bounds: Option<Bounds<Pixels>>,
+    /// Whether this view shows its sheets right to left: column A at the right edge, the row
+    /// numbers on the right ([`super::direction`]). A choice of the view; nothing of the workbook.
+    right_to_left: bool,
 
     // ---- Pending-edit overlays (pushed by the chrome, `components/edit_controller.md`) ----
     /// The live cell mirror: raw pending text to paint in `(sheet, cell)` instead of its published
@@ -781,6 +785,7 @@ impl GridView {
             visible_border_specs: Vec::new(),
             visible_merges: Vec::new(),
             bounds: None,
+            right_to_left: false,
             mirror: None,
             incell_open: None,
             incell_input: None,
@@ -1038,6 +1043,29 @@ impl GridView {
         // A resize in progress was measured in the pixels of the old zoom.
         self.resize_drag = None;
         self.resize_preview = None;
+        cx.notify();
+    }
+
+    /// Whether this view shows its sheets right to left.
+    pub fn right_to_left(&self) -> bool {
+        self.right_to_left
+    }
+
+    /// Shows the sheets of this window right to left (column A at the right edge, the row numbers
+    /// on the right) or left to right. Nothing of the workbook changes, and every sheet stays
+    /// scrolled to the columns it was showing.
+    pub fn set_right_to_left(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.right_to_left == on {
+            return;
+        }
+        self.right_to_left = on;
+        // Whatever the pointer was doing was measured from the other edge of the grid.
+        self.drag = None;
+        self.resize_drag = None;
+        self.chart_drag = None;
+        self.header_menu = None;
+        self.cell_menu = None;
+        self.chart_menu = None;
         cx.notify();
     }
 
@@ -1562,6 +1590,9 @@ impl GridView {
         let line_height = window.line_height();
         let delta = event.delta.pixel_delta(line_height);
         let dx = f32::from(delta.x) as f64;
+        // A right-to-left view is drawn mirrored: the columns that move in from the left when the
+        // content is pushed right are the later ones, not the earlier ones.
+        let dx = if self.right_to_left { -dx } else { dx };
         let dy = f32::from(delta.y) as f64;
         let (sx0, sy0) = self.scroll_of(self.active_sheet);
         let active = self.active_sheet;
@@ -1713,12 +1744,21 @@ impl GridView {
     /// The grid-local pixel of a mouse event (window-absolute position minus the grid element's
     /// captured origin), so hit-testing is correct once chrome wraps the grid. Falls back to raw
     /// window coordinates before the first paint captures bounds (grid ≈ full window then).
+    ///
+    /// In a right-to-left view the x is measured from the grid's **right** edge, leftwards: the
+    /// same mirroring the elements are drawn with ([`super::direction`]), so everything that
+    /// hit-tests, drags or resizes with this x works on the mirrored sheet as it is.
     fn event_local(&self, position: gpui::Point<gpui::Pixels>) -> (f32, f32) {
         let (ox, oy) = match self.bounds {
             Some(b) => (f32::from(b.origin.x), f32::from(b.origin.y)),
             None => (0.0, 0.0),
         };
-        (f32::from(position.x) - ox, f32::from(position.y) - oy)
+        let x = f32::from(position.x) - ox;
+        let x = match self.bounds {
+            Some(b) if self.right_to_left => f32::from(b.size.width) - x,
+            _ => x,
+        };
+        (x, f32::from(position.y) - oy)
     }
 
     /// The frozen-pane geometry ([`layout::PaneGeometry`]) for an INPUT event on `cache`, computed
@@ -3283,7 +3323,13 @@ impl GridView {
             return;
         }
 
-        let key = event.keystroke.key.as_str();
+        // In a right-to-left view the columns go leftwards: the left arrow is the one that goes on
+        // to the next column, the right arrow the one that goes back. Tab still goes on.
+        let key = match event.keystroke.key.as_str() {
+            "left" if self.right_to_left => "right",
+            "right" if self.right_to_left => "left",
+            key => key,
+        };
         let modifiers = &event.keystroke.modifiers;
 
         // Chart selection intercepts (P18, `ui_design §3.2`): a selected chart owns Escape (cancel a
@@ -3602,14 +3648,14 @@ impl GridView {
                     && attr_style.is_none_or(|s| !s.wrap)
                     && self.mirror_text_for(CellRef::new(r, c)).is_none()
                 {
-                    let align = attr_style
-                        .and_then(|s| s.h_align)
-                        .unwrap_or_else(|| freecell_core::bidi::default_align(kind, &text));
+                    let align = shown_align(attr_style, kind, &text);
                     let font_px = attr_style.map(font_px_of).unwrap_or(CELL_FONT_PX) * frame.zoom;
                     if layout::text_overflows_column(&text, font_px, w, CELL_H_PAD) {
+                        // The spill runs over columns, the alignment is a side of the screen: in a
+                        // right-to-left view, text at the right spills on into the later columns.
                         let span = layout::spill_span(
                             c,
-                            layout::spill_direction(align),
+                            layout::spill_direction(direction::in_columns(align)),
                             quad.cols.start,
                             quad.cols.end.saturating_sub(1),
                             |nc| self.neighbor_occupancy(r, nc, publication),
@@ -3996,6 +4042,8 @@ impl GridView {
         frame: &Frame,
         mut timing: Option<&mut FrameTiming>,
     ) -> Vec<AnyElement> {
+        // Also set by `render`; set here for the callers that build the layers without it.
+        direction::set_right_to_left(self.right_to_left);
         let mut root_children: Vec<AnyElement> = Vec::new();
 
         let selection = *self.selection();
@@ -4066,7 +4114,7 @@ impl GridView {
             root_children.push(
                 div()
                     .absolute()
-                    .left(px(dx))
+                    .start_at(dx)
                     .top(px(dy))
                     .w(px(dw))
                     .h(px(dh))
@@ -4126,7 +4174,7 @@ impl GridView {
                 chart_children.push(
                     div()
                         .absolute()
-                        .left(px(rect.x))
+                        .start_at(rect.x)
                         .top(px(rect.y))
                         .w(px(rect.w))
                         .h(px(rect.h))
@@ -4162,7 +4210,7 @@ impl GridView {
                 root_children.push(
                     div()
                         .absolute()
-                        .left(px(body_dx))
+                        .start_at(body_dx)
                         .top(px(body_dy))
                         .w(px(body_dw))
                         .h(px(body_dh))
@@ -4228,7 +4276,7 @@ impl GridView {
         root_children.push(
             div()
                 .absolute()
-                .left(px(frame.row_header_w))
+                .start_at(frame.row_header_w)
                 .top(px(0.0))
                 .w(px(frame.content_w as f32))
                 .h(px(COL_HEADER_H))
@@ -4287,7 +4335,7 @@ impl GridView {
         root_children.push(
             div()
                 .absolute()
-                .left(px(0.0))
+                .start_at(0.0)
                 .top(px(COL_HEADER_H))
                 .w(px(frame.row_header_w))
                 .h(px(frame.content_h as f32))
@@ -4301,7 +4349,7 @@ impl GridView {
         root_children.push(
             rect_div(0.0, 0.0, frame.row_header_w, COL_HEADER_H)
                 .bg(rgb(HEADER_BG))
-                .border_r_1()
+                .border_end_1()
                 .border_b_1()
                 .border_color(rgb(HEADER_HAIRLINE))
                 .into_any_element(),
@@ -4697,6 +4745,9 @@ impl GridView {
         let count = menu.run.1 - menu.run.0 + 1;
         let (unit, before_word, after_word) = match menu.axis {
             RowOrCol::Row => ("row", "above", "below"),
+            // The side of the screen the new columns appear on: in a right-to-left view the
+            // columns before a column are at its right.
+            RowOrCol::Col if direction::right_to_left() => ("column", "right", "left"),
             RowOrCol::Col => ("column", "left", "right"),
         };
         let plural = |n: u32| if n == 1 { "" } else { "s" };
@@ -4801,7 +4852,7 @@ impl GridView {
         let mut card = div()
             .debug_selector(|| "header-menu-card".into())
             .absolute()
-            .left(px(menu.x))
+            .start_at(menu.x)
             .top(px(menu.y))
             // Occlude the card so a mouse-down anywhere on it — the p(4) padding ring, which carries
             // no listener — can't fall through to the deferred dismiss backdrop and close the menu
@@ -4885,7 +4936,7 @@ impl GridView {
         let card = div()
             .debug_selector(|| "chart-menu-card".into())
             .absolute()
-            .left(px(menu.x))
+            .start_at(menu.x)
             .top(px(menu.y))
             .occlude()
             .flex()
@@ -4968,6 +5019,13 @@ impl GridView {
         let col_after = end.col.saturating_add(1);
         let rp = if rows == 1 { "" } else { "s" };
         let cp = if cols == 1 { "" } else { "s" };
+        // The side of the screen new columns appear on, before and after the selection: swapped in
+        // a right-to-left view (as in the header menu).
+        let (col_before_word, col_after_word) = if direction::right_to_left() {
+            ("right", "left")
+        } else {
+            ("left", "right")
+        };
         // Row-structural ops are meaningless / destructive on a full-column selection (and vice
         // versa); suppress the cross-axis set.
         let show_rows = !spans_all_rows(&range);
@@ -5022,7 +5080,7 @@ impl GridView {
         if show_cols {
             items.extend([
                 Some((
-                    format!("Insert {cols} column{cp} left"),
+                    format!("Insert {cols} column{cp} {col_before_word}"),
                     true,
                     GridEvent::InsertColumns {
                         at: start.col,
@@ -5030,7 +5088,7 @@ impl GridView {
                     },
                 )),
                 Some((
-                    format!("Insert {cols} column{cp} right"),
+                    format!("Insert {cols} column{cp} {col_after_word}"),
                     true,
                     GridEvent::InsertColumns {
                         at: col_after,
@@ -5063,7 +5121,7 @@ impl GridView {
         let mut card = div()
             .debug_selector(|| "cell-menu-card".into())
             .absolute()
-            .left(px(menu.x))
+            .start_at(menu.x)
             .top(px(menu.y))
             // Occlude the card so a mouse-down on its padding ring / a separator (no listener there)
             // can't fall through to the dismiss backdrop and close the menu without acting — the same
@@ -5449,7 +5507,7 @@ fn cell_element(
 ) -> AnyElement {
     let mut el = div()
         .absolute()
-        .left(px(x))
+        .start_at(x)
         .top(px(y))
         .w(px(w))
         .h(px(h))
@@ -5473,8 +5531,10 @@ fn cell_element(
     // same-fill block suppresses the shared interior gridline (8a): `skip_*_gridline` is set when
     // the right / bottom neighbour resolves to the same fill, so the block reads as one solid
     // rectangle. Outer-boundary gridlines still draw; explicit borders are a separate later pass.
+    // ("Right" as the columns go: the side of the next column, the left one in a right-to-left
+    // view.)
     if !skip_right_gridline {
-        el = el.border_r_1();
+        el = el.border_end_1();
     }
     if !skip_bottom_gridline {
         el = el.border_b_1();
@@ -5483,10 +5543,8 @@ fn cell_element(
     // Explicit alignment wins; otherwise fall back to the cell's type-aware default
     // (numbers/dates right, booleans/errors center, text left — `architecture.md §1.3`), with
     // text that reads right to left (Hebrew, Arabic) at the right edge of its cell.
-    el = match style
-        .and_then(|s| s.h_align)
-        .unwrap_or_else(|| freecell_core::bidi::default_align(kind, &text))
-    {
+    // In a right-to-left view the defaults follow the sheet instead ([`shown_align`]).
+    el = match shown_align(style, kind, &text) {
         Align::Left => el.justify_start(),
         Align::Center => el.justify_center(),
         Align::Right => el.justify_end(),
@@ -5539,9 +5597,7 @@ fn cell_element(
         // to fit the wrapped lines (`functional_spec.md §3`, the render-thread measurement pass), so
         // `overflow_hidden` only clips content beyond the auto-grow cap `MAX_AUTO_ROW_HEIGHT_PX` (or
         // a manually-shrunk row).
-        let h_align = style
-            .and_then(|s| s.h_align)
-            .unwrap_or_else(|| freecell_core::bidi::default_align(kind, &text));
+        let h_align = shown_align(style, kind, &text);
         let content = div().w_full().whitespace_normal();
         let content = match h_align {
             Align::Left => content.text_left(),
@@ -5552,6 +5608,23 @@ fn cell_element(
             .into_any_element()
     } else {
         el.child(shaped_text(text)).into_any_element()
+    }
+}
+
+/// The side of the screen a cell's text is shown at. An alignment of the cell's own wins. Without
+/// one:
+///
+/// - in a left-to-right view, the type-aware default with right-to-left text at the right
+///   ([`freecell_core::bidi::default_align`]);
+/// - in a right-to-left view, the type-aware default mirrored with the sheet, as the popular
+///   spreadsheet apps show such a sheet: every text at the right, where its column starts, numbers
+///   and dates at the left.
+fn shown_align(style: Option<RenderStyle>, kind: CellKind, text: &str) -> Align {
+    let own = style.and_then(|s| s.h_align);
+    if direction::right_to_left() {
+        own.unwrap_or_else(|| direction::opposite(kind.default_align()))
+    } else {
+        own.unwrap_or_else(|| freecell_core::bidi::default_align(kind, text))
     }
 }
 
@@ -5607,7 +5680,7 @@ fn spill_element(
 ) -> AnyElement {
     let mut el = div()
         .absolute()
-        .left(px(x))
+        .start_at(x)
         .top(px(y))
         .w(px(w))
         .h(px(h))
@@ -5668,7 +5741,7 @@ fn header_element(
 ) -> AnyElement {
     div()
         .absolute()
-        .left(px(x))
+        .start_at(x)
         .top(px(y))
         .w(px(w))
         .h(px(h))
@@ -5682,7 +5755,7 @@ fn header_element(
         } else {
             HEADER_BG
         }))
-        .border_r_1()
+        .border_end_1()
         .border_b_1()
         .border_color(rgb(HEADER_HAIRLINE))
         .text_size(px(font_px))
@@ -5695,7 +5768,7 @@ fn header_element(
 /// A filled accent rectangle (selection borders/edges are transparent-bg bordered divs; the
 /// range fill + header edges are solid).
 fn rect_div(x: f32, y: f32, w: f32, h: f32) -> gpui::Div {
-    div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h))
+    div().absolute().start_at(x).top(px(y)).w(px(w)).h(px(h))
 }
 
 /// Translucency of a reference-highlight **fill** (`formula-point-mode/architecture.md §4.1`): a
@@ -5769,7 +5842,7 @@ fn ref_slot_border(slot: u8, is_dark: bool) -> u32 {
 fn resize_tooltip(x: f32, y: f32, label: String) -> AnyElement {
     div()
         .absolute()
-        .left(px(x))
+        .start_at(x)
         .top(px(y))
         .px_2()
         .py_1()
@@ -6155,7 +6228,7 @@ impl GridView {
         let editor = div()
             .debug_selector(|| "in-cell-editor".into())
             .absolute()
-            .left(px(x))
+            .start_at(x)
             .top(px(y))
             .w(px(w))
             .h(px(h))
@@ -6190,7 +6263,7 @@ impl GridView {
         if let Some(message) = &self.incell_cap {
             let popover = div()
                 .absolute()
-                .left(px(x))
+                .start_at(x)
                 .top(px(y + h + 2.0))
                 .px_2()
                 .py_1()
@@ -6233,7 +6306,7 @@ impl GridView {
             let card = div()
                 .id("incell-autocomplete")
                 .absolute()
-                .left(px(x))
+                .start_at(x)
                 .top(px(top))
                 .occlude()
                 .flex()
@@ -6288,7 +6361,7 @@ impl GridView {
         if let Some(template) = &self.incell_sig_hint {
             let hint = div()
                 .absolute()
-                .left(px(x))
+                .start_at(x)
                 .top(px(top))
                 .px_2()
                 .py_1()
@@ -6319,6 +6392,8 @@ impl Render for GridView {
         // The grid's own laid-out bounds (captured by the `canvas` probe below), not the whole
         // window — so virtualization measures the grid area now that chrome wraps it.
         let (viewport_w, viewport_h) = self.viewport_wh(window);
+        // Everything built below is laid out in this view's direction.
+        direction::set_right_to_left(self.right_to_left);
 
         let mut root_children: Vec<AnyElement> = Vec::new();
 
@@ -6556,7 +6631,10 @@ impl Render for GridView {
                         if this.quick_edit && !caret_intent_modifiers(&modifiers) =>
                     {
                         cx.stop_propagation();
+                        // Left and right as on the screen: swapped in a right-to-left view.
                         let dir = match key {
+                            "left" if this.right_to_left => Direction::Right,
+                            "right" if this.right_to_left => Direction::Left,
                             "left" => Direction::Left,
                             "right" => Direction::Right,
                             "up" => Direction::Up,

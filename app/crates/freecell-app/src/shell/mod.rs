@@ -22,6 +22,7 @@ pub mod menus;
 pub mod recents;
 pub mod registry;
 pub mod titlebar;
+pub mod view_prefs;
 
 mod about;
 mod app;

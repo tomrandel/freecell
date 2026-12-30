@@ -13,6 +13,7 @@
 //! `ClearCells` events (`components/grid.md §Input`, `ui_design.md §5–6`).
 
 pub mod chart_layer;
+mod direction;
 pub mod fixtures;
 pub mod input;
 pub mod layout;

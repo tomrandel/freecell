@@ -366,6 +366,9 @@ pub struct ChromeView {
     /// The view zoom of the grid in percent, as the zoom buttons of the tab bar show it. Kept for
     /// the window only: it is not saved with the workbook.
     zoom_percent: u32,
+    /// Whether the grid shows its sheets right to left, as the direction button of the tab bar
+    /// shows it. A choice of the view: it is not saved with the workbook.
+    right_to_left: bool,
 
     /// Horizontal-scroller state for the **action row** — its button groups scroll (with chevrons)
     /// when the window is too small to fit them (`functional_spec.md §9B`, call site 1).
@@ -569,6 +572,7 @@ impl ChromeView {
             stats_show_minmax: false,
             stats_seq: 0,
             zoom_percent: 100,
+            right_to_left: false,
             action_scroller: HScroller::new(),
             tab_scroller: HScroller::new(),
             body: None,

@@ -102,6 +102,9 @@ pub enum ChromeGridRequest {
     /// Show the grid at this view zoom (`1.0` = 100 %; the zoom buttons of the tab bar). Nothing
     /// of the workbook changes.
     SetZoom(f32),
+    /// Show the sheets right to left (column A at the right edge) or left to right (the direction
+    /// button of the tab bar). Nothing of the workbook changes.
+    SetRightToLeft(bool),
     /// Push the current edit's grid-facing state after every edit transition
     /// (`components/edit_controller.md §4.3–4.4`): the live cell **mirror** (raw text under the
     /// pending cell), the open **in-cell** overlay cell, and the in-cell **cap** popover message.
