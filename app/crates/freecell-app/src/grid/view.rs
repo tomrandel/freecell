@@ -343,6 +343,12 @@ pub struct GridView {
     /// Whether this view shows its sheets right to left: column A at the right edge, the row
     /// numbers on the right ([`super::direction`]). A choice of the view; nothing of the workbook.
     right_to_left: bool,
+    /// Whether the Tab key press now being dispatched was acted on by [`Self::take_tab`]. Set
+    /// anew for every Tab press; the key-down listener reads it so that it does not act on the
+    /// same press a second time.
+    tab_taken: bool,
+    /// Keeps the Tab keystroke interceptor of [`Self::new`] registered.
+    _tab_interceptor: gpui::Subscription,
 
     // ---- Pending-edit overlays (pushed by the chrome, `components/edit_controller.md`) ----
     /// The live cell mirror: raw pending text to paint in `(sheet, cell)` instead of its published
@@ -759,6 +765,29 @@ impl GridView {
         scroll.insert(active_sheet, (0.0, 0.0));
         let mut selection = HashMap::new();
         selection.insert(active_sheet, SelectionModel::default());
+        // Tab belongs to the grid while a cell or the in-cell editor has the keyboard: it goes on
+        // to the next cell. The window's own key binding for Tab (move the keyboard focus to the
+        // next control) is dispatched before any key-down listener, so a listener never sees the
+        // key. A keystroke interceptor is the one phase that runs before the bindings; stopping
+        // the keystroke there keeps the binding from running.
+        let weak = cx.weak_entity();
+        let tab_interceptor = cx.intercept_keystrokes(move |event, window, cx| {
+            let keystroke = &event.keystroke;
+            let modifiers = keystroke.modifiers;
+            if keystroke.key != "tab" {
+                return;
+            }
+            let Some(view) = weak.upgrade() else {
+                return;
+            };
+            let plain = !(modifiers.control || modifiers.alt || modifiers.platform);
+            view.update(cx, |this, cx| {
+                this.tab_taken = plain && this.take_tab(modifiers.shift, window, cx);
+                if this.tab_taken {
+                    cx.stop_propagation();
+                }
+            });
+        });
         Self {
             sources,
             events,
@@ -786,6 +815,8 @@ impl GridView {
             visible_merges: Vec::new(),
             bounds: None,
             right_to_left: false,
+            tab_taken: false,
+            _tab_interceptor: tab_interceptor,
             mirror: None,
             incell_open: None,
             incell_input: None,
@@ -1044,6 +1075,41 @@ impl GridView {
         self.resize_drag = None;
         self.resize_preview = None;
         cx.notify();
+    }
+
+    /// Acts on a Tab key press if it is the grid's: with a cell selected, moves on to the next
+    /// cell (Shift: back to the one before); in the in-cell editor, accepts the open completion
+    /// or commits the edit and moves on. Returns whether it was — `false` leaves the key to
+    /// whatever else has the keyboard (the data row handles its own Tab, the other fields and
+    /// buttons keep the window's focus order).
+    fn take_tab(&mut self, shift: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let dir = if shift {
+            Direction::Left
+        } else {
+            Direction::Right
+        };
+        if self.incell_open.is_none() {
+            if !self.focus_handle.is_focused(window) {
+                return false;
+            }
+            self.move_active(Motion::Move(dir), window, cx);
+            return true;
+        }
+        let in_editor = self
+            .incell_input
+            .as_ref()
+            .is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window));
+        if !in_editor {
+            return false;
+        }
+        if self.incell_autocomplete.is_some() {
+            self.events
+                .emit(&GridEvent::AutocompleteAccept, window, cx);
+        } else {
+            self.events
+                .emit(&GridEvent::InCellCommitMove(dir), window, cx);
+        }
+        true
     }
 
     /// Whether this view shows its sheets right to left.
@@ -1591,8 +1657,15 @@ impl GridView {
         let delta = event.delta.pixel_delta(line_height);
         let dx = f32::from(delta.x) as f64;
         // A right-to-left view is drawn mirrored: the columns that move in from the left when the
-        // content is pushed right are the later ones, not the earlier ones.
-        let dx = if self.right_to_left { -dx } else { dx };
+        // content is pushed right are the later ones, not the earlier ones. So a sideways wheel or
+        // swipe is turned around, to keep moving the content the way the hand moves. Shift with the
+        // ordinary wheel is not sideways by hand: there, down goes on through the columns and up
+        // goes back to column A in either direction of the view.
+        let dx = if self.right_to_left && !event.modifiers.shift {
+            -dx
+        } else {
+            dx
+        };
         let dy = f32::from(delta.y) as f64;
         let (sx0, sy0) = self.scroll_of(self.active_sheet);
         let active = self.active_sheet;
@@ -3320,6 +3393,10 @@ impl GridView {
         // out of the way; its Tab/Escape are handled at the grid root's capture handler
         // (`components/edit_controller.md §Grid integration`).
         if self.incell_open.is_some() {
+            return;
+        }
+        // A Tab press the keystroke interceptor already acted on (`take_tab`).
+        if event.keystroke.key == "tab" && self.tab_taken {
             return;
         }
 
@@ -6564,6 +6641,10 @@ impl Render for GridView {
             // (`components/edit_controller.md §Tab interception`); routed to the chrome's commit /
             // cancel via the window. Everything else (typing, arrows, Enter) reaches the input.
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                // A Tab press the keystroke interceptor already acted on (`take_tab`).
+                if event.keystroke.key == "tab" && this.tab_taken {
+                    return;
+                }
                 if this.incell_open.is_none() {
                     return;
                 }
